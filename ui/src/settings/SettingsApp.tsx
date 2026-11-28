@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { getConfig, getPlatformCaps, isDefaultBrowser, listBrowsers, listPresets, saveConfig, setDefaultBrowser } from '../api'
 import type { Browser, Config, OpenIn, PlatformCaps, Preset, Rule, Target } from '../api'
 import { BrowserIcon } from '../BrowserIcon'
@@ -19,6 +19,11 @@ interface RuleDraft {
 }
 
 const emptyDraft: RuleDraft = { index: null, name: '', patterns: '', sourceApps: '', openIn: 'prompt', fallback: '' }
+
+/** How long "Settings saved." stays fully visible before it starts fading. */
+const SAVE_STATUS_VISIBLE_MS = 4000
+/** Fade-out duration, matched by the CSS transition on `.save-status`. */
+const SAVE_STATUS_FADE_MS = 500
 
 function lines(value: string): string[] {
   return value.split('\n').map((line) => line.trim()).filter(Boolean)
@@ -104,7 +109,8 @@ export function SettingsApp() {
   const [defaultBrowser, setIsDefault] = useState<boolean | null>(null)
   const [defaultMessage, setDefaultMessage] = useState('')
   const [error, setError] = useState('')
-  const [saved, setSaved] = useState(false)
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'visible' | 'fading'>('idle')
+  const saveStatusTimers = useRef<{ hide?: number; remove?: number }>({})
   const [busy, setBusy] = useState(false)
   const [rescanning, setRescanning] = useState(false)
   const [draft, setDraft] = useState<RuleDraft | null>(null)
@@ -157,9 +163,32 @@ export function SettingsApp() {
     return () => { active = false }
   }, [section])
 
+  function clearSaveStatusTimers() {
+    if (saveStatusTimers.current.hide) window.clearTimeout(saveStatusTimers.current.hide)
+    if (saveStatusTimers.current.remove) window.clearTimeout(saveStatusTimers.current.remove)
+    saveStatusTimers.current = {}
+  }
+
+  useEffect(() => clearSaveStatusTimers, [])
+
+  function showSaveStatus() {
+    clearSaveStatusTimers()
+    setSaveStatus('visible')
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    saveStatusTimers.current.hide = window.setTimeout(() => {
+      if (reduceMotion) {
+        setSaveStatus('idle')
+        return
+      }
+      setSaveStatus('fading')
+      saveStatusTimers.current.remove = window.setTimeout(() => setSaveStatus('idle'), SAVE_STATUS_FADE_MS)
+    }, SAVE_STATUS_VISIBLE_MS)
+  }
+
   function updateConfig(patch: Partial<Config>) {
     setConfig((current) => current ? { ...current, ...patch } : current)
-    setSaved(false)
+    clearSaveStatusTimers()
+    setSaveStatus('idle')
   }
 
   function updateRules(rules: Rule[]) {
@@ -260,11 +289,12 @@ export function SettingsApp() {
     if (!config || busy) return
     setBusy(true)
     setError('')
-    setSaved(false)
+    clearSaveStatusTimers()
+    setSaveStatus('idle')
     try {
       await saveConfig(config)
       await reload()
-      setSaved(true)
+      showSaveStatus()
     } catch (reason) {
       setError(errorMessage(reason))
     } finally {
@@ -492,7 +522,7 @@ export function SettingsApp() {
           installedApps={installedApps} presetsStatus={presetsStatus} traceInput={traceInput} onTraceInputChange={setTraceInput} />
         }
       </div>}
-      <footer className="settings-footer"><button type="button" className="primary-action" disabled={busy} onClick={() => void save()}>Save settings</button>{saved && <span role="status">Settings saved.</span>}</footer>
+      <footer className="settings-footer">{saveStatus !== 'idle' && <span role="status" className={saveStatus === 'fading' ? 'save-status save-status--fading' : 'save-status'}>Settings saved.</span>}<button type="button" className="primary-action" disabled={busy} onClick={() => void save()}>Save settings</button></footer>
     </main>
   )
 }
