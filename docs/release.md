@@ -263,6 +263,53 @@ set; nothing here submits it anywhere. Getting it in front of Microsoft
 still needs a human: see "Store MSIX" below for the manual Partner Center
 upload.
 
+## Fedora (Copr)
+
+`.github/workflows/copr.yml` builds `packaging/copr/linh.spec` into an SRPM
+and submits it to a Copr project on every published GitHub release (and on
+`workflow_dispatch` with a tag input). The spec builds from source with
+`LINH_DIST=copr`, so the compiled binary's updater capability is `None` at
+runtime (same mechanism as Flathub/PPA — see "Store build flavour" above);
+the Copr repo's own `dnf upgrade` is this install's update path instead.
+
+One-time owner setup:
+
+1. Create a [Fedora Account System (FAS)](https://accounts.fedoraproject.org/)
+   account, if there isn't one already.
+2. Create a Copr project (default name `linh`, matching this repo's
+   `COPR_PROJECT` default) at <https://copr.fedorainfracloud.org/>, with
+   `fedora-43-x86_64` and `fedora-44-x86_64` chroots enabled, and **"Build
+   with internet access during build"** turned on for the project — Copr
+   builds are sandboxed with no network by default, but this spec's
+   `%build` needs `cargo`/`pnpm` to fetch dependencies, so the workflow also
+   passes `--enable-net on` on each build.
+3. Generate an API token from <https://copr.fedorainfracloud.org/api/> and
+   record its `login`, `username`, and `token` fields.
+4. Set the three repository secrets the workflow reads:
+   ```sh
+   gh secret set COPR_LOGIN
+   gh secret set COPR_USERNAME
+   gh secret set COPR_TOKEN
+   ```
+   If a Copr project name other than `linh` is used, also set it as the
+   `COPR_PROJECT` repository **variable** (`gh variable set COPR_PROJECT`).
+
+If any of the three secrets are absent, `copr.yml`'s "Check for Copr
+secrets" step notices and every later step is skipped — a fork or a repo
+without Copr access still gets a green run.
+
+User install:
+
+```sh
+sudo dnf copr enable <your-fas-username>/linh
+sudo dnf install linh
+```
+
+(Substitute the Copr project's actual owner/name if it differs from
+`<your-fas-username>/linh`.) Updates then come from `sudo dnf upgrade`, not
+Linh's in-app updater, which this build reports as unavailable in Settings
+→ Updates.
+
 ## Store MSIX
 
 Tauri builds the unsigned NSIS installer using its existing Windows build

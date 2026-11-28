@@ -1,0 +1,110 @@
+name: Copr
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Git tag to build (e.g. v0.4.4)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: copr-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: fedora:44
+    env:
+      COPR_PROJECT: ${{ vars.COPR_PROJECT || 'linh' }}
+    steps:
+      - name: Check for Copr secrets
+        id: secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${{ secrets.COPR_LOGIN }}" && -n "${{ secrets.COPR_USERNAME }}" && -n "${{ secrets.COPR_TOKEN }}" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::COPR_LOGIN/COPR_USERNAME/COPR_TOKEN are not set; skipping the Copr build."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install git, rpm-build and copr-cli
+        if: steps.secrets.outputs.configured == 'true'
+        run: dnf install -y git rpm-build copr-cli
+
+      - name: Resolve tag
+        id: tag
+        if: steps.secrets.outputs.configured == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="${{ github.event.release.tag_name }}"
+          fi
+          version="${tag#v}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        if: steps.secrets.outputs.configured == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+
+      - name: Configure copr-cli credentials
+        if: steps.secrets.outputs.configured == 'true'
+        env:
+          COPR_LOGIN: ${{ secrets.COPR_LOGIN }}
+          COPR_USERNAME: ${{ secrets.COPR_USERNAME }}
+          COPR_TOKEN: ${{ secrets.COPR_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.config"
+          chmod 700 "$HOME/.config"
+          cat > "$HOME/.config/copr" <<EOF
+          [copr-cli]
+          login = $COPR_LOGIN
+          username = $COPR_USERNAME
+          token = $COPR_TOKEN
+          copr_url = https://copr.fedorainfracloud.org
+          EOF
+          chmod 600 "$HOME/.config/copr"
+
+      - name: Build SRPM
+        if: steps.secrets.outputs.configured == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ steps.tag.outputs.version }}"
+          sed -i "s/^Version:.*/Version:        $version/" packaging/copr/linh.spec
+          # Source0 names the GitHub tag tarball, which is byte-for-byte
+          # the same tree as this checkout at that tag; building it
+          # locally with git-archive avoids a redundant network fetch.
+          mkdir -p /tmp/sources /tmp/srpm
+          git archive --format=tar.gz "--prefix=linh-$version/" \
+            -o "/tmp/sources/linh-$version.tar.gz" HEAD
+          rpmbuild -bs packaging/copr/linh.spec \
+            --define "_sourcedir /tmp/sources" \
+            --define "_srcrpmdir /tmp/srpm"
+
+      - name: Submit Copr build
+        if: steps.secrets.outputs.configured == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          srpm="$(find /tmp/srpm -name '*.src.rpm' | head -n1)"
+          # Without `--nowait`, copr-cli blocks until the build finishes
+          # on every requested chroot and exits non-zero if any fails.
+          copr-cli build --enable-net on \
+            -r fedora-43-x86_64 -r fedora-44-x86_64 \
+            "$COPR_PROJECT" "$srpm"

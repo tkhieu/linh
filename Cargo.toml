@@ -7,6 +7,10 @@ version = "0.4.4"
 edition = "2021"
 license = "GPL-3.0-only"
 publish = false
+# The highest `rust-version` among this workspace's locked dependencies is
+# 1.90 (the `tauri`/`tauri-*` crates, per `cargo metadata --locked`), so
+# that's the floor a toolchain needs to build this workspace at all.
+rust-version = "1.90"
 
 [profile.release]
 codegen-units = 1
