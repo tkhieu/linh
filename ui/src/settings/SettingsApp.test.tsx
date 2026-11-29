@@ -579,12 +579,13 @@ describe('SettingsApp', () => {
   describe('save confirmation', () => {
     beforeEach(() => {
       // jsdom has no matchMedia implementation at all.
-      window.matchMedia = vi.fn().mockReturnValue({ matches: false })
+      vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }))
       vi.useFakeTimers({ shouldAdvanceTime: true })
     })
 
     afterEach(() => {
       vi.useRealTimers()
+      vi.unstubAllGlobals()
     })
 
     it('renders the confirmation before the Save settings button and fades it out after ~4s', async () => {
@@ -640,6 +641,61 @@ describe('SettingsApp', () => {
 
       await act(async () => { vi.advanceTimersByTime(10000) })
       expect(screen.getByRole('alert')).toHaveTextContent('disk full')
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    })
+
+    it('shows the confirmation with no error when window.matchMedia is unavailable', async () => {
+      vi.stubGlobal('matchMedia', undefined)
+      render(<SettingsApp />)
+      await screen.findByLabelText('Primary browser')
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      await waitFor(() => expect(api.saveConfig).toHaveBeenCalledOnce())
+      const status = await screen.findByRole('status')
+      expect(status).toHaveTextContent('Settings saved.')
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+
+    it('schedules no timers and updates no state after unmount, even once a pending save resolves', async () => {
+      let resolveSave: (() => void) | undefined
+      api.saveConfig.mockImplementation(() => new Promise<void>((resolve) => { resolveSave = resolve }))
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const { unmount } = render(<SettingsApp />)
+      await screen.findByLabelText('Primary browser')
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      await waitFor(() => expect(api.saveConfig).toHaveBeenCalledOnce())
+
+      unmount()
+      resolveSave?.()
+      await act(async () => {
+        for (let i = 0; i < 10; i++) await Promise.resolve()
+      })
+
+      expect(vi.getTimerCount()).toBe(0)
+      expect(consoleError).not.toHaveBeenCalled()
+      consoleError.mockRestore()
+    })
+
+    it('keeps an edit made during a pending save and does not confirm a stale draft', async () => {
+      let resolveSave: (() => void) | undefined
+      api.saveConfig.mockImplementation(() => new Promise<void>((resolve) => { resolveSave = resolve }))
+      render(<SettingsApp />)
+      await screen.findByLabelText('Primary browser')
+      const promptMode = screen.getByLabelText('Prompt mode') as HTMLSelectElement
+      expect(promptMode.value).toBe('never')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      await waitFor(() => expect(api.saveConfig).toHaveBeenCalledOnce())
+
+      fireEvent.change(promptMode, { target: { value: 'always' } })
+      expect(promptMode.value).toBe('always')
+
+      resolveSave?.()
+      await act(async () => {
+        for (let i = 0; i < 10; i++) await Promise.resolve()
+      })
+
+      expect(promptMode.value).toBe('always')
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
     })
   })
 })

@@ -111,6 +111,12 @@ export function SettingsApp() {
   const [error, setError] = useState('')
   const [saveStatus, setSaveStatus] = useState<'idle' | 'visible' | 'fading'>('idle')
   const saveStatusTimers = useRef<{ hide?: number; remove?: number }>({})
+  /** False once the component has unmounted, so a save that resolves
+   * afterward never updates state or schedules a confirmation timer. */
+  const mountedRef = useRef(true)
+  /** Bumped on every local edit, so a save that resolves after a later
+   * edit can tell its own draft is stale and must not overwrite it. */
+  const editGenerationRef = useRef(0)
   const [busy, setBusy] = useState(false)
   const [rescanning, setRescanning] = useState(false)
   const [draft, setDraft] = useState<RuleDraft | null>(null)
@@ -121,16 +127,29 @@ export function SettingsApp() {
   const [traceInput, setTraceInput] = useState('')
   const targets = useMemo(() => deriveTargets(browsers, caps?.restrict_profile_private), [browsers, caps])
 
-  async function reload() {
+  /** Refreshes browsers/caps/default-browser status, plus `config` —
+   * unless `editGenerationAtSave` is passed and a local edit has landed
+   * since (the ref has moved on), in which case the fetched config is
+   * discarded so it can't clobber that newer, unsaved draft. Returns
+   * whether the fetched config was applied. */
+  async function reload(editGenerationAtSave?: number): Promise<boolean> {
     const [nextBrowsers, nextCaps, isDefault] = await Promise.all([
       listBrowsers(), getPlatformCaps(), isDefaultBrowser(),
     ])
     const nextConfig = await getConfig()
-    setConfig(nextConfig)
+    if (!mountedRef.current) return false
     setBrowsers(nextBrowsers)
     setCaps(nextCaps)
     setIsDefault(isDefault)
+    if (editGenerationAtSave !== undefined && editGenerationAtSave !== editGenerationRef.current) return false
+    setConfig(nextConfig)
+    return true
   }
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   useEffect(() => {
     let mounted = true
@@ -172,20 +191,27 @@ export function SettingsApp() {
   useEffect(() => clearSaveStatusTimers, [])
 
   function showSaveStatus() {
+    if (!mountedRef.current) return
     clearSaveStatusTimers()
     setSaveStatus('visible')
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const reduceMotion = typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches
     saveStatusTimers.current.hide = window.setTimeout(() => {
+      if (!mountedRef.current) return
       if (reduceMotion) {
         setSaveStatus('idle')
         return
       }
       setSaveStatus('fading')
-      saveStatusTimers.current.remove = window.setTimeout(() => setSaveStatus('idle'), SAVE_STATUS_FADE_MS)
+      saveStatusTimers.current.remove = window.setTimeout(() => {
+        if (!mountedRef.current) return
+        setSaveStatus('idle')
+      }, SAVE_STATUS_FADE_MS)
     }, SAVE_STATUS_VISIBLE_MS)
   }
 
   function updateConfig(patch: Partial<Config>) {
+    editGenerationRef.current += 1
     setConfig((current) => current ? { ...current, ...patch } : current)
     clearSaveStatusTimers()
     setSaveStatus('idle')
@@ -291,15 +317,26 @@ export function SettingsApp() {
     setError('')
     clearSaveStatusTimers()
     setSaveStatus('idle')
+    const editGenerationAtSave = editGenerationRef.current
     try {
       await saveConfig(config)
-      await reload()
-      showSaveStatus()
     } catch (reason) {
-      setError(errorMessage(reason))
-    } finally {
-      setBusy(false)
+      if (mountedRef.current) setError(errorMessage(reason))
+      if (mountedRef.current) setBusy(false)
+      return
     }
+    // The save itself already succeeded: a failure past this point
+    // (refreshing browsers/caps, or a stale draft) must never be
+    // reported as a save error, since nothing here can undo it.
+    let draftStillCurrent = editGenerationAtSave === editGenerationRef.current
+    try {
+      draftStillCurrent = await reload(editGenerationAtSave)
+    } catch {
+      // Best-effort refresh; the save itself already landed.
+    }
+    if (!mountedRef.current) return
+    if (draftStillCurrent) showSaveStatus()
+    setBusy(false)
   }
 
   /** Refreshes only the detected browsers/capabilities/default-browser
