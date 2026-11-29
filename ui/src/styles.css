@@ -190,6 +190,8 @@ p { margin-top: .5rem; }
 .settings .note { display: flex; align-items: center; gap: 8px; }
 .settings .note .eyebrow { text-transform: none; }
 .settings footer.settings-footer { display: flex; align-items: center; gap: 8px; justify-content: flex-end; padding: 16px 28px; border-top: 1px solid var(--line); flex-shrink: 0; }
+.settings footer.settings-footer .save-status { opacity: 1; transition: opacity 500ms ease; }
+.settings footer.settings-footer .save-status--fading { opacity: 0; }
 .updates-details { margin: 0; border-top: 1px solid var(--line-strong); }
 .updates-details div { display: flex; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .updates-details dt { flex: 0 0 160px; color: var(--muted); }
