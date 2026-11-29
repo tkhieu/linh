@@ -146,6 +146,7 @@ mod tests {
             config_home: root.join(".config"),
             state_home: root.join(".local/state"),
             application_dirs: Vec::new(),
+            in_flatpak: false,
         };
         let browser = native_browser("google-chrome", "/usr/bin/google-chrome-stable %U");
         let mut profiles = profiles_for(&browser, &dirs);
@@ -182,6 +183,7 @@ mod tests {
             config_home: root.join(".config"),
             state_home: root.join(".local/state"),
             application_dirs: Vec::new(),
+            in_flatpak: false,
         };
         let browser = Browser {
             id: "com.google.Chrome".to_string(),
@@ -214,6 +216,7 @@ mod tests {
             config_home: root.join(".config"),
             state_home: root.join(".local/state"),
             application_dirs: Vec::new(),
+            in_flatpak: false,
         };
         let browser = native_browser("google-chrome", "/usr/bin/google-chrome-stable %U");
         assert!(profiles_for(&browser, &dirs).is_empty());
@@ -232,6 +235,7 @@ mod tests {
             config_home: root.join(".config"),
             state_home: root.join(".local/state"),
             application_dirs: Vec::new(),
+            in_flatpak: false,
         };
         let browser = native_browser("google-chrome", "/usr/bin/google-chrome-stable %U");
         assert!(profiles_for(&browser, &dirs).is_empty());

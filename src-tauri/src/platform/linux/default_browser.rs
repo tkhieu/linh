@@ -1,7 +1,9 @@
 use std::process::Command;
+use std::{fs, path::Path, thread};
 
 use linh_core::Browser;
 
+use super::flatpak;
 use super::LINH_DESKTOP_ID;
 
 fn desktop_id() -> String {
@@ -11,6 +13,10 @@ fn desktop_id() -> String {
 /// Runs `xdg-settings get default-web-browser`, returning the desktop id
 /// it reports, if any.
 pub fn current_default_browser_id() -> Option<String> {
+    if flatpak::is_flatpak() {
+        let home = std::env::var_os("HOME")?;
+        return host_default_id(&Path::new(&home).join(".config/mimeapps.list"));
+    }
     let output = Command::new("xdg-settings")
         .args(["get", "default-web-browser"])
         .output()
@@ -27,10 +33,58 @@ pub fn current_default_browser_id() -> Option<String> {
 }
 
 /// Whether `xdg-settings` currently reports Linh as the default browser.
-pub fn is_default_browser() -> bool {
-    current_default_browser_id()
-        .map(|id| is_linh_desktop_id(&id))
-        .unwrap_or(false)
+pub fn is_default_browser() -> Option<bool> {
+    if flatpak::is_flatpak() {
+        let home = std::env::var_os("HOME")?;
+        let content = fs::read_to_string(Path::new(&home).join(".config/mimeapps.list")).ok()?;
+        return sandbox_default_status(&content);
+    }
+    Some(current_default_browser_id().is_some_and(|id| is_linh_desktop_id(&id)))
+}
+
+fn sandbox_default_status(content: &str) -> Option<bool> {
+    let (http, https) = parse_host_defaults(content);
+    match (http, https) {
+        (Some(http), Some(https)) => {
+            Some(is_flatpak_linh_desktop_id(&http) && is_flatpak_linh_desktop_id(&https))
+        }
+        _ => None,
+    }
+}
+
+fn host_default_id(path: &Path) -> Option<String> {
+    let content = fs::read_to_string(path).ok()?;
+    let (http, https) = parse_host_defaults(&content);
+    match (http, https) {
+        (Some(http), Some(https)) if http == https => Some(http),
+        _ => None,
+    }
+}
+
+fn parse_host_defaults(content: &str) -> (Option<String>, Option<String>) {
+    let mut in_defaults = false;
+    let (mut http, mut https) = (None, None);
+    for line in content.lines().map(str::trim) {
+        if line.starts_with('[') && line.ends_with(']') {
+            in_defaults = line == "[Default Applications]";
+            continue;
+        }
+        if !in_defaults || line.starts_with('#') {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            let id = value.split(';').next().unwrap_or("").trim();
+            if id.is_empty() {
+                continue;
+            }
+            match key.trim() {
+                "x-scheme-handler/http" => http = Some(id.to_string()),
+                "x-scheme-handler/https" => https = Some(id.to_string()),
+                _ => {}
+            }
+        }
+    }
+    (http, https)
 }
 
 /// Compares `id` (as reported by `xdg-settings get default-web-browser`)
@@ -41,9 +95,31 @@ fn is_linh_desktop_id(id: &str) -> bool {
     id == desktop_id()
 }
 
+fn is_flatpak_linh_desktop_id(id: &str) -> bool {
+    id == "dev.hieutk.linh.desktop" || id == "dev.tkhieu.linh.desktop"
+}
+
 /// Registers Linh as the default browser for `http`/`https`/`text/html`
 /// via `xdg-settings` and `xdg-mime`, then re-checks the result.
 pub fn set_default_browser() -> Result<(), String> {
+    if flatpak::is_flatpak() {
+        return open_host_settings_with(
+            |cmd, args| {
+                Command::new(cmd)
+                    .args(args)
+                    .status()
+                    .is_ok_and(|s| s.success())
+            },
+            |cmd, args| {
+                let mut child = Command::new(cmd).args(args).spawn()
+                    .map_err(|e| format!("Could not open GNOME Default Apps: {e}. Open GNOME Settings and choose Linh for HTTP and HTTPS."))?;
+                thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                Ok(())
+            },
+        );
+    }
     run(
         "xdg-settings",
         &["set", "default-web-browser", &desktop_id()],
@@ -58,11 +134,27 @@ pub fn set_default_browser() -> Result<(), String> {
             "text/html",
         ],
     )?;
-    if is_default_browser() {
+    if is_default_browser() == Some(true) {
         Ok(())
     } else {
         Err("xdg-settings did not confirm Linh as the default browser".to_string())
     }
+}
+
+fn open_host_settings_with(
+    check: impl FnOnce(&str, &[&str]) -> bool,
+    run: impl FnOnce(&str, &[&str]) -> Result<(), String>,
+) -> Result<(), String> {
+    if !check(
+        "flatpak-spawn",
+        &["--host", "which", "gnome-control-center"],
+    ) {
+        return Err("GNOME Settings is unavailable on the host. Open your system's Default Apps settings and choose Linh for HTTP and HTTPS.".into());
+    }
+    run(
+        "flatpak-spawn",
+        &["--host", "gnome-control-center", "default-apps"],
+    )
 }
 
 fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
@@ -99,6 +191,57 @@ pub fn matches_desktop_id(browser: &Browser, xdg_id: &str) -> bool {
 mod tests {
     use super::*;
     use linh_core::{BrowserFamily, InstallKind};
+
+    #[test]
+    fn host_mimeapps_defaults_require_both_schemes() {
+        let content = "[Added Associations]\nx-scheme-handler/http=other.desktop;\n[Default Applications]\nx-scheme-handler/http=dev.hieutk.linh.desktop;other.desktop;\nx-scheme-handler/https=dev.hieutk.linh.desktop;\n";
+        let (http, https) = parse_host_defaults(content);
+        assert_eq!(http.as_deref(), Some("dev.hieutk.linh.desktop"));
+        assert_eq!(https.as_deref(), Some("dev.hieutk.linh.desktop"));
+        assert!(is_flatpak_linh_desktop_id(http.as_deref().unwrap()));
+        assert!(is_flatpak_linh_desktop_id(https.as_deref().unwrap()));
+        assert_eq!(
+            parse_host_defaults("[Default Applications]\nx-scheme-handler/http=other.desktop;").1,
+            None
+        );
+        assert_eq!(sandbox_default_status(content), Some(true));
+        assert_eq!(sandbox_default_status("[Default Applications]\nx-scheme-handler/http=other.desktop;\nx-scheme-handler/https=dev.hieutk.linh.desktop;"), Some(false));
+        assert_eq!(
+            sandbox_default_status(
+                "[Default Applications]\nx-scheme-handler/http=dev.hieutk.linh.desktop;"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn sandbox_opens_host_default_apps() {
+        open_host_settings_with(
+            |cmd, args| {
+                assert_eq!(cmd, "flatpak-spawn");
+                assert_eq!(args, ["--host", "which", "gnome-control-center"]);
+                true
+            },
+            |cmd, args| {
+                assert_eq!(cmd, "flatpak-spawn");
+                assert_eq!(args, ["--host", "gnome-control-center", "default-apps"]);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            open_host_settings_with(
+                |_, _| true,
+                |_, _| Err("GNOME Settings is unavailable".into())
+            ),
+            Err("GNOME Settings is unavailable".into())
+        );
+        assert!(
+            open_host_settings_with(|_, _| false, |_, _| panic!("must not launch"))
+                .unwrap_err()
+                .contains("unavailable on the host")
+        );
+    }
 
     #[test]
     fn exact_lowercase_desktop_id_matches() {

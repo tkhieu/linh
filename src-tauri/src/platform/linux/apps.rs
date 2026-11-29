@@ -60,6 +60,7 @@ mod tests {
             config_home: root.join("home/.config"),
             state_home: root.join("home/.local/state"),
             application_dirs: dirs_to_scan.to_vec(),
+            in_flatpak: false,
         }
     }
 

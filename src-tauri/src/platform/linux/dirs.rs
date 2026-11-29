@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 use std::env;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use super::flatpak;
 
 /// The XDG base directories relevant to Linh, resolved once and threaded
 /// through the rest of the platform module instead of read ad hoc. Tests
@@ -26,6 +28,10 @@ pub struct Dirs {
     /// this with temp-dir paths so no test ever reads the real
     /// `/usr/share/applications` or `$HOME`.
     pub application_dirs: Vec<PathBuf>,
+    /// Whether this process is running inside a Flatpak sandbox, decided
+    /// once at startup by [`flatpak::is_flatpak`] and threaded through
+    /// discovery and icon resolution.
+    pub in_flatpak: bool,
 }
 
 impl Dirs {
@@ -36,6 +42,7 @@ impl Dirs {
             env::var_os("XDG_CONFIG_HOME"),
             env::var_os("XDG_STATE_HOME"),
             env::var_os("XDG_DATA_HOME"),
+            flatpak::is_flatpak(),
         )
     }
 
@@ -49,6 +56,7 @@ impl Dirs {
         config_home_var: Option<OsString>,
         state_home_var: Option<OsString>,
         data_home_var: Option<OsString>,
+        in_flatpak: bool,
     ) -> Self {
         let home = home_var
             .map(PathBuf::from)
@@ -65,15 +73,18 @@ impl Dirs {
             valid_absolute_path(data_home_var).unwrap_or_else(|| default_data_home.clone());
 
         // The literal `~/.local/share` Flatpak-exports and `applications`
-        // dirs are always scanned, regardless of `XDG_DATA_HOME`.
+        // dirs are always scanned, regardless of `XDG_DATA_HOME`. The two
+        // system dirs are remapped under `/run/host` when sandboxed (see
+        // `flatpak::host_path`); the rest are already exposed at their
+        // literal path by their own Flatpak `--filesystem=` permission.
         let mut application_dirs = vec![
-            PathBuf::from("/usr/share/applications"),
-            PathBuf::from("/usr/local/share/applications"),
+            flatpak::host_path(Path::new("/usr/share/applications"), in_flatpak),
+            flatpak::host_path(Path::new("/usr/local/share/applications"), in_flatpak),
             PathBuf::from("/var/lib/flatpak/exports/share/applications"),
             default_data_home.join("flatpak/exports/share/applications"),
             default_data_home.join("applications"),
         ];
-        if data_home != default_data_home {
+        if !in_flatpak && data_home != default_data_home {
             application_dirs.push(data_home.join("flatpak/exports/share/applications"));
             application_dirs.push(data_home.join("applications"));
         }
@@ -84,6 +95,7 @@ impl Dirs {
             config_home,
             state_home,
             application_dirs,
+            in_flatpak,
         }
     }
 
@@ -144,7 +156,7 @@ mod tests {
 
     #[test]
     fn unset_xdg_vars_fall_back_to_defaults() {
-        let dirs = Dirs::resolve(Some(os("/home/u")), None, None, None);
+        let dirs = Dirs::resolve(Some(os("/home/u")), None, None, None, false);
         assert_eq!(dirs.config_home, PathBuf::from("/home/u/.config"));
         assert_eq!(dirs.state_home, PathBuf::from("/home/u/.local/state"));
         assert_eq!(
@@ -157,6 +169,7 @@ mod tests {
                 PathBuf::from("/home/u/.local/share/applications"),
             ]
         );
+        assert!(!dirs.in_flatpak);
     }
 
     #[test]
@@ -166,6 +179,7 @@ mod tests {
             Some(os("")),
             Some(os("")),
             Some(os("")),
+            false,
         );
         assert_eq!(dirs.config_home, PathBuf::from("/home/u/.config"));
         assert_eq!(dirs.state_home, PathBuf::from("/home/u/.local/state"));
@@ -190,6 +204,7 @@ mod tests {
             Some(os("relative/config")),
             Some(os("relative/state")),
             Some(os("relative/data")),
+            false,
         );
         assert_eq!(dirs.config_home, PathBuf::from("/home/u/.config"));
         assert_eq!(dirs.state_home, PathBuf::from("/home/u/.local/state"));
@@ -212,6 +227,7 @@ mod tests {
             Some(os("/custom/config")),
             Some(os("/custom/state")),
             None,
+            false,
         );
         assert_eq!(dirs.config_home, PathBuf::from("/custom/config"));
         assert_eq!(dirs.state_home, PathBuf::from("/custom/state"));
@@ -219,7 +235,13 @@ mod tests {
 
     #[test]
     fn custom_data_home_adds_itself_highest_while_keeping_default_local_share() {
-        let dirs = Dirs::resolve(Some(os("/home/u")), None, None, Some(os("/custom/data")));
+        let dirs = Dirs::resolve(
+            Some(os("/home/u")),
+            None,
+            None,
+            Some(os("/custom/data")),
+            false,
+        );
         assert_eq!(
             dirs.application_dirs,
             vec![
@@ -241,6 +263,7 @@ mod tests {
             None,
             None,
             Some(os("/home/u/.local/share")),
+            false,
         );
         assert_eq!(
             dirs.application_dirs,
@@ -261,7 +284,13 @@ mod tests {
         // entry. The user explicitly set XDG_DATA_HOME, so that path must
         // still end up *last* (highest precedence), appearing exactly
         // once, not silently kept at its original lowest-priority spot.
-        let dirs = Dirs::resolve(Some(os("/home/u")), None, None, Some(os("/usr/share")));
+        let dirs = Dirs::resolve(
+            Some(os("/home/u")),
+            None,
+            None,
+            Some(os("/usr/share")),
+            false,
+        );
         let target = PathBuf::from("/usr/share/applications");
         let occurrences = dirs
             .application_dirs
@@ -299,6 +328,7 @@ mod tests {
             None,
             None,
             Some(os("/home/u/.local/share/flatpak/exports/share")),
+            false,
         );
         let target = PathBuf::from("/home/u/.local/share/flatpak/exports/share/applications");
         let occurrences = dirs
@@ -325,5 +355,49 @@ mod tests {
                 PathBuf::from("/home/u/.local/share/flatpak/exports/share/applications"),
             ]
         );
+    }
+
+    #[test]
+    fn flatpak_remaps_only_the_usr_rooted_system_dirs_under_run_host() {
+        let dirs = Dirs::resolve(Some(os("/home/u")), None, None, None, true);
+        assert!(dirs.in_flatpak);
+        assert_eq!(
+            dirs.application_dirs,
+            vec![
+                PathBuf::from("/run/host/usr/share/applications"),
+                PathBuf::from("/run/host/usr/local/share/applications"),
+                PathBuf::from("/var/lib/flatpak/exports/share/applications"),
+                PathBuf::from("/home/u/.local/share/flatpak/exports/share/applications"),
+                PathBuf::from("/home/u/.local/share/applications"),
+            ]
+        );
+    }
+
+    #[test]
+    fn sandbox_ignores_private_xdg_data_home_for_host_discovery() {
+        let dirs = Dirs::resolve(
+            Some(os("/home/u")),
+            None,
+            None,
+            Some(os("/home/u/.var/app/dev.hieutk.linh/data")),
+            true,
+        );
+        assert!(dirs
+            .application_dirs
+            .iter()
+            .all(|path| !path.starts_with("/home/u/.var/app")));
+        assert!(dirs
+            .application_dirs
+            .contains(&PathBuf::from("/home/u/.local/share/applications")));
+    }
+
+    #[test]
+    fn non_flatpak_build_never_sets_in_flatpak_or_remaps_dirs() {
+        let dirs = Dirs::resolve(Some(os("/home/u")), None, None, None, false);
+        assert!(!dirs.in_flatpak);
+        assert!(dirs
+            .application_dirs
+            .iter()
+            .any(|p| p == &PathBuf::from("/usr/share/applications")));
     }
 }

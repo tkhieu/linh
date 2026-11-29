@@ -52,14 +52,29 @@ pub fn get_platform_caps(state: State<AppState>) -> PlatformCaps {
 
 /// Returns whether Linh is currently registered as the default browser.
 #[tauri::command]
-pub fn is_default_browser() -> bool {
-    default_browser::is_default_browser()
+pub fn is_default_browser() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        default_browser::is_default_browser()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Some(default_browser::is_default_browser())
+    }
 }
 
 /// Registers Linh as the default browser for `http`/`https`.
 #[tauri::command]
-pub fn set_default_browser() -> Result<(), String> {
-    default_browser::set_default_browser()
+pub fn set_default_browser() -> Result<bool, String> {
+    default_browser::set_default_browser()?;
+    #[cfg(target_os = "linux")]
+    {
+        Ok(crate::platform::linux::flatpak::is_flatpak())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(false)
+    }
 }
 
 /// Returns the URL the prompt window is currently showing, if any.

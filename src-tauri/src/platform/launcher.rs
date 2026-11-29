@@ -57,7 +57,12 @@ pub fn build_launch_command(
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        linh_core::build_launch_command(browser, target, url).map_err(|e| e.to_string())
+        let cmd =
+            linh_core::build_launch_command(browser, target, url).map_err(|e| e.to_string())?;
+        Ok(super::linux::flatpak::wrap_for_sandbox(
+            cmd,
+            super::linux::flatpak::is_flatpak(),
+        ))
     }
 }
 

@@ -134,6 +134,14 @@ describe('SettingsApp', () => {
     }
   })
 
+  it('explains the Flatpak GNOME Settings handoff without claiming success', async () => {
+    api.isDefaultBrowser.mockResolvedValue(false)
+    api.setDefaultBrowser.mockResolvedValue(true)
+    render(<SettingsApp />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Make Linh your default browser' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('GNOME Default Apps is open')
+  })
+
   it('names the current platform in the source-app-rules hint', async () => {
     render(<SettingsApp />)
     await screen.findByLabelText('Primary browser')
