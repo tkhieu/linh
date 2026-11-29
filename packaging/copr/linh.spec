@@ -53,19 +53,29 @@ also show a picker when you want to choose where a link opens.
 export LINH_DIST=copr
 export CARGO_NET_GIT_FETCH_WITH_CLI=true
 export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+export COREPACK_HOME="$PWD/.corepack"
+export CARGO_HOME="$PWD/.cargo-home"
+export XDG_CACHE_HOME="$PWD/.cache"
+export npm_config_cache="$PWD/.npm-cache"
+export TMPDIR="$PWD/.tmp"
+mkdir -p "$PWD/.corepack-bin" "$COREPACK_HOME" "$CARGO_HOME" \
+    "$XDG_CACHE_HOME" "$npm_config_cache" "$TMPDIR"
+export PATH="$PWD/.corepack-bin:$PATH"
 
 # Build the UI exactly the way tauri.conf.json's beforeBuildCommand does.
 # corepack reads ui/package.json's "packageManager" field and fetches the
 # pinned pnpm release, so this always matches CI's `pnpm@12.11.2` without
 # hard-coding the version here.
-corepack enable
-( cd ui && corepack pnpm install --frozen-lockfile && corepack pnpm build )
+corepack enable --install-directory "$PWD/.corepack-bin"
+( cd ui && corepack pnpm install --frozen-lockfile --store-dir "$PWD/.pnpm-store" && corepack pnpm build )
 
 # `cargo tauri build` always adds `tauri/custom-protocol` itself when the
 # app has a `frontendDist` (see tauri-cli's `CustomProtocol` feature
 # injection) so the frontend gets embedded in the binary instead of served
 # from disk. Pass it through directly rather than installing tauri-cli.
 cargo build --release --locked -p linh --features tauri/custom-protocol
+# Keep downloaded crate sources out of RPM's debug-source shebang scan.
+rm -rf "$CARGO_HOME"
 
 %install
 install -Dm0755 target/release/linh %{buildroot}%{_bindir}/linh
