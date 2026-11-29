@@ -406,8 +406,27 @@ Owner submission steps:
    Flatpak browser. It must preserve the selected desktop entry's exact Exec
    arguments; the OpenURI portal cannot express those options. Linh therefore
    uses `flatpak-spawn --host` to launch that browser and needs
-   `--talk-name=org.freedesktop.Flatpak`." The read-only discovery grants are
-   described in `packaging/flatpak/README.md`.
+   `--talk-name=org.freedesktop.Flatpak`." Include these read-only filesystem
+   justifications, with each exact grant listed in `packaging/flatpak/README.md`:
+
+   - `host-os:ro`, `xdg-data/applications:ro`, and both Flatpak export grants:
+     discover the native and Flatpak desktop entries and icons Linh offers.
+   - `xdg-data/icons:ro`: discover the user's installed application icons.
+   - `xdg-config/mimeapps.list:ro`: identify the user's default HTTP/HTTPS handler.
+   - The six `xdg-config/<browser>:ro` grants: read each native Chromium-family
+     browser's `Local State` profile list without write access.
+   - The five `~/.var/app/<browser-id>/config/<browser>:ro` grants: read each
+     Flatpak Chromium-family browser's `Local State` profile list without write
+     access. These other-app data grants need explicit Flathub review; the
+     owner should retain or narrow them based on that review.
+
+The Flatpak CI build and bundle remain blocking. Its manifest and repository
+lint steps temporarily use `continue-on-error: true` and emit warning summaries
+while the owner publishes `https://hieutk.dev/`, verifies the domain, publishes
+real screenshots, and obtains Flathub permission exceptions. Once those
+prerequisites are complete and both lint commands pass, remove the two
+`continue-on-error: true` lines from `.github/workflows/flatpak.yml` to make
+both checks blocking again.
 
 Once accepted, maintain the separate Flathub repository `dev.hieutk.linh`.
 The manifest's `x-checker-data` watches new `vMAJOR.MINOR.PATCH` git tags;

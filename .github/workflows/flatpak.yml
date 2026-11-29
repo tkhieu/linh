@@ -48,7 +48,31 @@ jobs:
           mirror-screenshots-url: https://dl.flathub.org/media
       - name: Lint manifest
         if: ${{ always() && steps.builder.outcome == 'success' }}
-        run: flatpak-builder-lint manifest packaging/flatpak/dev.hieutk.linh.yml
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          result="$(flatpak-builder-lint manifest packaging/flatpak/dev.hieutk.linh.yml 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "$result"
+          summary="$(printf '%s' "$result" | python3 -c 'import json, sys; data = json.load(sys.stdin); print(", ".join(data.get("errors", []) + data.get("warnings", [])))' 2>/dev/null || true)"
+          if [[ -n "$summary" || "$status" -ne 0 ]]; then
+            echo "::warning::Flatpak manifest lint: ${summary:-exited with status $status; see log}"
+          fi
+          exit "$status"
       - name: Lint repository
         if: ${{ always() && steps.builder.outcome == 'success' }}
-        run: flatpak-builder-lint repo repo
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          result="$(flatpak-builder-lint repo repo 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "$result"
+          summary="$(printf '%s' "$result" | python3 -c 'import json, sys; data = json.load(sys.stdin); print(", ".join(data.get("errors", []) + data.get("warnings", [])))' 2>/dev/null || true)"
+          if [[ -n "$summary" || "$status" -ne 0 ]]; then
+            echo "::warning::Flatpak repository lint: ${summary:-exited with status $status; see log}"
+          fi
+          exit "$status"
