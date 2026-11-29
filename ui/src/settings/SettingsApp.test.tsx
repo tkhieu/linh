@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { readFileSync } from 'node:fs'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { chrome, config, firefox, work } from '../test/fixtures'
 import { targetKey } from '../targets'
 import { SettingsApp } from './SettingsApp'
@@ -574,5 +574,72 @@ describe('SettingsApp', () => {
     const sidePanel = screen.getByText('Test a link').closest('aside')!
     fireEvent.change(within(sidePanel).getByLabelText('Test a link'), { target: { value: 'https://zoom.us/pricing' } })
     expect(await within(sidePanel).findByText('link not a Zoom meeting')).toBeInTheDocument()
+  })
+
+  describe('save confirmation', () => {
+    beforeEach(() => {
+      // jsdom has no matchMedia implementation at all.
+      window.matchMedia = vi.fn().mockReturnValue({ matches: false })
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('renders the confirmation before the Save settings button and fades it out after ~4s', async () => {
+      render(<SettingsApp />)
+      await screen.findByLabelText('Primary browser')
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      await waitFor(() => expect(api.saveConfig).toHaveBeenCalledOnce())
+      const status = await screen.findByRole('status')
+      expect(status).toHaveTextContent('Settings saved.')
+      const footer = screen.getByRole('button', { name: 'Save settings' }).closest('footer')!
+      const children = Array.from(footer.children)
+      expect(children.indexOf(status)).toBeLessThan(children.indexOf(screen.getByRole('button', { name: 'Save settings' })))
+
+      await act(async () => { vi.advanceTimersByTime(4000) })
+      expect(screen.getByRole('status')).toHaveClass('save-status--fading')
+
+      await act(async () => { vi.advanceTimersByTime(500) })
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    })
+
+    it('restarts the fade timer when saving again while the confirmation is showing', async () => {
+      render(<SettingsApp />)
+      await screen.findByLabelText('Primary browser')
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      await waitFor(() => expect(api.saveConfig).toHaveBeenCalledOnce())
+      await screen.findByRole('status')
+
+      await act(async () => { vi.advanceTimersByTime(3000) })
+      expect(screen.getByRole('status')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      await waitFor(() => expect(api.saveConfig).toHaveBeenCalledTimes(2))
+      await screen.findByRole('status')
+
+      // The first timer would have fired at 4000ms from the first save
+      // (1000ms from now); confirm it did not fire and hide the message.
+      await act(async () => { vi.advanceTimersByTime(1000) })
+      expect(screen.getByRole('status')).toHaveTextContent('Settings saved.')
+      expect(screen.getByRole('status')).not.toHaveClass('save-status--fading')
+
+      await act(async () => { vi.advanceTimersByTime(3000) })
+      expect(screen.getByRole('status')).toHaveClass('save-status--fading')
+    })
+
+    it('does not auto-hide a save error', async () => {
+      api.saveConfig.mockRejectedValue(new Error('disk full'))
+      render(<SettingsApp />)
+      await screen.findByLabelText('Primary browser')
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('disk full')
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+
+      await act(async () => { vi.advanceTimersByTime(10000) })
+      expect(screen.getByRole('alert')).toHaveTextContent('disk full')
+    })
   })
 })
