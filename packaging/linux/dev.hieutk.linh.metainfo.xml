@@ -42,6 +42,9 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.5" date="2026-11-29">
+      <description><p>Ships a signed and notarized macOS app, improved Settings save feedback, and Fedora Copr packages.</p></description>
+    </release>
     <release version="0.4.4" date="2026-11-28">
       <description><p>Merges duplicate Linux browser launchers and keeps the Settings header and Save bar fixed while content scrolls.</p></description>
     </release>
