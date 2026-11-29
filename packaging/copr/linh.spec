@@ -8,7 +8,7 @@ Summary:        Open each link in the browser that fits
 
 License:        GPL-3.0-only
 URL:            https://github.com/tkhieu/linh
-Source0:        https://github.com/tkhieu/linh/archive/refs/tags/v%{version}/linh-%{version}.tar.gz
+Source0:        https://github.com/tkhieu/linh/archive/refs/tags/v%{version}.tar.gz
 
 # Matches the fedora:44 rpm build container in release.yml/ci.yml, plus the
 # Rust/Node toolchain those workflows install separately via rustup/nodejs.
@@ -111,5 +111,8 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/linh.desktop
 %{_datadir}/metainfo/dev.hieutk.linh.metainfo.xml
 
 %changelog
-* Fri Nov 28 2025 Hieu Tran <tr.kimhieu@gmail.com> - 0.4.4-1
-- Initial Copr packaging, built with LINH_DIST=copr from the v0.4.4 tag.
+# The date below is replaced with the current UTC date by copr.yml's
+# "Build SRPM" step; rpm expands the version macro below when the spec
+# is parsed, so this entry always matches the tag actually being built.
+* CHANGELOG_DATE Hieu Tran <tr.kimhieu@gmail.com> - %{version}-1
+- Built from the v%{version} release tag.

@@ -36,39 +36,97 @@ jobs:
             echo "configured=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Install git, rpm-build and copr-cli
-        if: steps.secrets.outputs.configured == 'true'
-        run: dnf install -y git rpm-build copr-cli
-
-      - name: Resolve tag
-        id: tag
-        if: steps.secrets.outputs.configured == 'true'
+      - name: Skip prereleases
+        id: prerelease
+        if: steps.secrets.outputs.configured == 'true' && github.event_name == 'release'
         shell: bash
+        env:
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
         run: |
           set -euo pipefail
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            tag="${{ inputs.tag }}"
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            echo "::notice::This release is marked as a prerelease; skipping the Copr build."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
           else
-            tag="${{ github.event.release.tag_name }}"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install git, rpm-build, copr-cli, python3 and gh
+        if: steps.secrets.outputs.configured == 'true' && steps.prerelease.outputs.skip != 'true'
+        run: dnf install -y git rpm-build copr-cli python3 gh
+
+      - name: Resolve and validate tag
+        id: tag
+        if: steps.secrets.outputs.configured == 'true' && steps.prerelease.outputs.skip != 'true'
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            tag="$DISPATCH_TAG"
+          else
+            tag="$RELEASE_TAG"
+          fi
+          # Strict vMAJOR.MINOR.PATCH only: this value is interpolated into
+          # later shell commands (sed, git archive paths) and used as a
+          # `ref:` for checkout, so anything shell-metacharacter-bearing
+          # must be rejected before it reaches any of that.
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '$tag' is not a valid vMAJOR.MINOR.PATCH tag." >&2
+            exit 1
           fi
           version="${tag#v}"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Checkout
-        if: steps.secrets.outputs.configured == 'true'
+      - name: Reject a prerelease tag (workflow_dispatch)
+        if: steps.secrets.outputs.configured == 'true' && steps.prerelease.outputs.skip != 'true' && github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          is_prerelease="$(gh release view "$TAG" --repo "$REPO" --json isPrerelease --jq .isPrerelease)"
+          if [[ "$is_prerelease" == "true" ]]; then
+            echo "::error::Tag '$TAG' is marked as a prerelease on GitHub; refusing to build." >&2
+            exit 1
+          fi
+
+      - name: Checkout packaging source (default branch)
+        if: steps.secrets.outputs.configured == 'true' && steps.prerelease.outputs.skip != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: packaging-source
+
+      - name: Checkout release tag (tarball source + version check)
+        if: steps.secrets.outputs.configured == 'true' && steps.prerelease.outputs.skip != 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           ref: ${{ steps.tag.outputs.tag }}
+          path: release-tag
+
+      - name: Verify release tag version
+        if: steps.secrets.outputs.configured == 'true' && steps.prerelease.outputs.skip != 'true'
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: python3 release-tag/scripts/check-release-version.py --tag "$TAG"
 
       - name: Configure copr-cli credentials
-        if: steps.secrets.outputs.configured == 'true'
+        if: steps.secrets.outputs.configured == 'true' && steps.prerelease.outputs.skip != 'true'
         env:
           COPR_LOGIN: ${{ secrets.COPR_LOGIN }}
           COPR_USERNAME: ${{ secrets.COPR_USERNAME }}
           COPR_TOKEN: ${{ secrets.COPR_TOKEN }}
         run: |
           set -euo pipefail
+          umask 077
           mkdir -p "$HOME/.config"
           chmod 700 "$HOME/.config"
           cat > "$HOME/.config/copr" <<EOF
@@ -81,24 +139,31 @@ jobs:
           chmod 600 "$HOME/.config/copr"
 
       - name: Build SRPM
-        if: steps.secrets.outputs.configured == 'true'
+        if: steps.secrets.outputs.configured == 'true' && steps.prerelease.outputs.skip != 'true'
         shell: bash
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
         run: |
           set -euo pipefail
-          version="${{ steps.tag.outputs.version }}"
-          sed -i "s/^Version:.*/Version:        $version/" packaging/copr/linh.spec
-          # Source0 names the GitHub tag tarball, which is byte-for-byte
-          # the same tree as this checkout at that tag; building it
-          # locally with git-archive avoids a redundant network fetch.
+          spec="packaging-source/packaging/copr/linh.spec"
+          sed -i "s/^Version:.*/Version:        $VERSION/" "$spec"
+          sed -i "s/CHANGELOG_DATE/$(date -u '+%a %b %d %Y')/" "$spec"
+          # Source0 is the release tag's tarball, built locally from the
+          # `release-tag` checkout (same tree GitHub's codeload would
+          # produce for that tag) rather than fetched over the network.
+          # The local file name must match Source0's URL basename
+          # (v<version>.tar.gz) for rpmbuild to find it; --prefix still
+          # names the extracted directory linh-<version>, matching what
+          # GitHub's own archive produces and what %autosetup expects.
           mkdir -p /tmp/sources /tmp/srpm
-          git archive --format=tar.gz "--prefix=linh-$version/" \
-            -o "/tmp/sources/linh-$version.tar.gz" HEAD
-          rpmbuild -bs packaging/copr/linh.spec \
+          git -C release-tag archive --format=tar.gz "--prefix=linh-$VERSION/" \
+            -o "/tmp/sources/v$VERSION.tar.gz" HEAD
+          rpmbuild -bs "$spec" \
             --define "_sourcedir /tmp/sources" \
             --define "_srcrpmdir /tmp/srpm"
 
       - name: Submit Copr build
-        if: steps.secrets.outputs.configured == 'true'
+        if: steps.secrets.outputs.configured == 'true' && steps.prerelease.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail

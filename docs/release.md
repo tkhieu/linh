@@ -363,11 +363,33 @@ upload.
 ## Fedora (Copr)
 
 `.github/workflows/copr.yml` builds `packaging/copr/linh.spec` into an SRPM
-and submits it to a Copr project on every published GitHub release (and on
-`workflow_dispatch` with a tag input). The spec builds from source with
-`LINH_DIST=copr`, so the compiled binary's updater capability is `None` at
-runtime (same mechanism as Flathub/PPA — see "Store build flavour" above);
-the Copr repo's own `dnf upgrade` is this install's update path instead.
+and submits it to a Copr project on every published, non-prerelease GitHub
+release (and on `workflow_dispatch` with a tag input). The spec builds from
+source with `LINH_DIST=copr`, so the compiled binary's updater capability is
+`None` at runtime (same mechanism as Flathub/PPA — see "Store build flavour"
+above); the Copr repo's own `dnf upgrade` is this install's update path
+instead.
+
+The workflow always reads `packaging/copr/linh.spec` and the packaging logic
+from a separate checkout of the **default branch** (the commit the workflow
+itself is running from), never from the tag — most tags predate this spec
+file entirely. A second, independent checkout of the release **tag** is used
+only as the `Source0` tarball's content and to run
+`scripts/check-release-version.py --tag <tag>` against that tag's own
+`Cargo.toml`/`tauri.conf.json`/`ui/package.json`, so the built RPM's version
+always matches what that tag actually shipped. This split is what lets
+`workflow_dispatch tag=v0.4.4` build an already-published release: v0.4.4 (and
+every tag before this PR) has neither `packaging/copr/linh.spec` nor
+`copr.yml` in its tree, so a design that read the spec from the tag itself
+could never build it. A manual backfill build for v0.4.4 — triggering
+`workflow_dispatch` with `tag=v0.4.4` — is possible as soon as the Copr
+secrets below exist; nothing else blocks it.
+
+A manual `tag` input and an untrusted release tag name are never interpolated
+directly into a shell `run:` step: the workflow validates the tag against a
+strict `^v[0-9]+\.[0-9]+\.[0-9]+$` pattern before any use, passes it through
+`env:` only, and (for `workflow_dispatch`) separately rejects a tag whose
+GitHub release is itself marked as a prerelease.
 
 One-time owner setup:
 
