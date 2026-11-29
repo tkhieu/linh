@@ -1,0 +1,43 @@
+name: Flatpak
+
+on:
+  pull_request:
+    paths:
+      - packaging/flatpak/**
+      - Cargo.lock
+      - ui/pnpm-lock.yaml
+      - .github/workflows/flatpak.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sources:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check generated offline sources
+        run: |
+          ./packaging/flatpak/update-sources.sh
+          git diff --exit-code -- packaging/flatpak/cargo-sources.json packaging/flatpak/node-sources.json
+
+  build:
+    needs: sources
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and upload bundle
+        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: packaging/flatpak/dev.hieutk.linh.yml
+          bundle: dev.hieutk.linh.flatpak
+          upload-artifact: true
+          mirror-screenshots-url: https://dl.flathub.org/media
+      - name: Lint manifest
+        run: flatpak-builder-lint manifest packaging/flatpak/dev.hieutk.linh.yml
+      - name: Lint repository
+        run: flatpak-builder-lint repo repo
