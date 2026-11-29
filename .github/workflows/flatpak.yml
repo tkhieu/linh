@@ -28,8 +28,15 @@ jobs:
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
       options: --privileged
+    env:
+      FLATPAK_SYSTEM_DIR: /tmp/linh-flatpak-system
+      FLATPAK_SYSTEM_CACHE_DIR: /tmp/linh-flatpak-system-cache
     steps:
       - uses: actions/checkout@v4
+      - name: Initialize writable Flatpak installation
+        run: |
+          ostree --repo="$FLATPAK_SYSTEM_DIR/repo" init --mode=bare-user-only
+          flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
       - name: Build and upload bundle
         uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
