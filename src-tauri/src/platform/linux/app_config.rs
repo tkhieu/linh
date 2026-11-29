@@ -235,6 +235,7 @@ browser = "com.google.Chrome"
             config_home: root.join("config"),
             state_home: root.join("state"),
             application_dirs: vec![],
+            in_flatpak: false,
         };
         let (mut config, status) = load_or_init(&path, None, &[]);
         assert_eq!(status, ConfigStatus::Loaded);
@@ -286,6 +287,7 @@ browser = "com.google.Chrome"
             config_home: root.join("config"),
             state_home: root.join("state"),
             application_dirs: vec![],
+            in_flatpak: false,
         };
         let mut config = Config {
             shown_browsers: vec!["com.google.Chrome".into(), "com.google.Chrome".into()],

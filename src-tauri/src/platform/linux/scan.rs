@@ -10,6 +10,7 @@ use crate::platform::logging::log_line;
 use super::chromium;
 use super::desktop::{self, DesktopEntry};
 use super::dirs::Dirs;
+use super::flatpak;
 use super::LINH_DESKTOP_ID;
 
 const CHROMIUM_KEYWORDS: [&str; 5] = ["chrome", "chromium", "brave", "edge", "vivaldi"];
@@ -181,18 +182,65 @@ fn identity_command(entry: &DesktopEntry) -> Option<LaunchCommand> {
     .ok()
 }
 
-fn canonical_program(program: &str) -> PathBuf {
+fn canonical_program(program: &str, dirs: &Dirs) -> PathBuf {
+    canonical_program_with_root(
+        program,
+        dirs.in_flatpak,
+        env::var_os("PATH"),
+        Path::new(flatpak::HOST_ROOT),
+    )
+}
+
+fn canonical_program_with_root(
+    program: &str,
+    in_flatpak: bool,
+    path_env: Option<std::ffi::OsString>,
+    host_root: &Path,
+) -> PathBuf {
     let path = Path::new(program);
     if path.is_absolute() || program.contains('/') {
-        return fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let visible = flatpak::host_path_with_root(path, in_flatpak, host_root);
+        return if in_flatpak {
+            canonical_visible(&visible)
+        } else {
+            fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        };
     }
-    if let Some(found) = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+    let host_bins = [PathBuf::from("/usr/local/bin"), PathBuf::from("/usr/bin")];
+    let search: Vec<PathBuf> = if in_flatpak {
+        host_bins
+            .iter()
+            .map(|dir| flatpak::host_path_with_root(dir, true, host_root))
+            .collect()
+    } else {
+        env::split_paths(&path_env.unwrap_or_default()).collect()
+    };
+    if let Some(found) = search
+        .iter()
         .map(|dir| dir.join(program))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| {
+            if in_flatpak {
+                fs::symlink_metadata(candidate).is_ok()
+            } else {
+                candidate.is_file()
+            }
+        })
     {
-        return fs::canonicalize(&found).unwrap_or(found);
+        return if in_flatpak {
+            canonical_visible(&found)
+        } else {
+            fs::canonicalize(&found).unwrap_or(found)
+        };
     }
     path.to_path_buf()
+}
+
+fn canonical_visible(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| match fs::read_link(path) {
+        Ok(target) if target.is_absolute() => target,
+        Ok(target) => path.parent().unwrap_or(Path::new("/")).join(target),
+        Err(_) => path.to_path_buf(),
+    })
 }
 
 fn equivalence_key(browser: &Browser, command: &LaunchCommand, dirs: &Dirs) -> EquivalenceKey {
@@ -221,7 +269,7 @@ fn equivalence_key(browser: &Browser, command: &LaunchCommand, dirs: &Dirs) -> E
             } else {
                 None
             };
-            EquivalenceKey::Native(canonical_program(&command.program), profile_dir, args)
+            EquivalenceKey::Native(canonical_program(&command.program, dirs), profile_dir, args)
         }
         InstallKind::Flatpak { app_id } => EquivalenceKey::Flatpak(
             app_id.clone(),
@@ -328,6 +376,30 @@ fn is_self(id: &str) -> bool {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn sandbox_canonicalizes_host_binary_without_runtime_path() {
+        let root =
+            std::env::temp_dir().join(format!("linh-host-binary-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("usr/bin")).unwrap();
+        fs::write(root.join("usr/bin/browser"), b"binary").unwrap();
+        let expected = root.join("usr/bin/browser");
+        assert_eq!(
+            canonical_program_with_root("/usr/bin/browser", true, None, &root),
+            expected
+        );
+        assert_eq!(
+            canonical_program_with_root("browser", true, None, &root),
+            expected
+        );
+        std::os::unix::fs::symlink("browser", root.join("usr/bin/browser-alias")).unwrap();
+        assert_eq!(
+            canonical_program_with_root("browser-alias", true, None, &root),
+            expected
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn chrome_entry(exec: &str, extra: &str) -> String {
         format!("[Desktop Entry]\nName=Chrome\nExec={exec}\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n{extra}")
@@ -523,6 +595,7 @@ mod tests {
             config_home: root.join("home/.config"),
             state_home: root.join("home/.local/state"),
             application_dirs: dirs_to_scan.to_vec(),
+            in_flatpak: false,
         }
     }
 

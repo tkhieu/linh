@@ -264,6 +264,7 @@ mod tests {
             config_home: root.join("home/.config"),
             state_home: root.join("home/.local/state"),
             application_dirs: Vec::new(),
+            in_flatpak: false,
         }
     }
 

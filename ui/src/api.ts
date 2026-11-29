@@ -131,11 +131,11 @@ export function getPlatformCaps(): Promise<PlatformCaps> {
   return invoke('get_platform_caps')
 }
 
-export function isDefaultBrowser(): Promise<boolean> {
+export function isDefaultBrowser(): Promise<boolean | null> {
   return invoke('is_default_browser')
 }
 
-export function setDefaultBrowser(): Promise<void> {
+export function setDefaultBrowser(): Promise<boolean> {
   return invoke('set_default_browser')
 }
 

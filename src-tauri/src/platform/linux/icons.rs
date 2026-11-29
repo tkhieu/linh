@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 
 use super::dirs::Dirs;
+use super::flatpak;
 
 /// Icons larger than this are refused rather than inlined.
 const MAX_ICON_BYTES: u64 = 512 * 1024;
@@ -43,7 +44,7 @@ const EXTENSIONS: &[&str] = &["png", "svg"];
 pub fn resolve_icon(dirs: &Dirs, icon: &str) -> Option<String> {
     let path = Path::new(icon);
     if path.is_absolute() {
-        return read_as_data_url(path);
+        return read_as_data_url(&flatpak::host_path(path, dirs.in_flatpak));
     }
     if !is_safe_icon_name(icon) {
         return None;
@@ -63,7 +64,7 @@ fn is_safe_icon_name(icon: &str) -> bool {
 fn icon_theme_base_dirs(dirs: &Dirs) -> Vec<PathBuf> {
     vec![
         dirs.home.join(".local/share/icons"),
-        PathBuf::from("/usr/share/icons"),
+        flatpak::host_path(Path::new("/usr/share/icons"), dirs.in_flatpak),
         PathBuf::from("/var/lib/flatpak/exports/share/icons"),
         dirs.home.join(".local/share/flatpak/exports/share/icons"),
     ]
@@ -95,7 +96,8 @@ fn find_icon_data_url(dirs: &Dirs, icon: &str) -> Option<String> {
         }
     }
     for ext in EXTENSIONS {
-        let candidate = PathBuf::from("/usr/share/pixmaps").join(format!("{icon}.{ext}"));
+        let candidate = flatpak::host_path(Path::new("/usr/share/pixmaps"), dirs.in_flatpak)
+            .join(format!("{icon}.{ext}"));
         if candidate.is_file() {
             if let Some(data_url) = read_as_data_url(&candidate) {
                 return Some(data_url);
@@ -138,6 +140,18 @@ fn detect_image_mime(data: &[u8]) -> Option<&'static str> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn sandbox_theme_roots_include_host_usr_and_flatpak_exports() {
+        let root = temp_root("sandbox-roots");
+        let mut dirs = test_dirs(&root);
+        dirs.in_flatpak = true;
+        let paths = icon_theme_base_dirs(&dirs);
+        assert!(paths.contains(&PathBuf::from("/run/host/usr/share/icons")));
+        assert!(paths.contains(&PathBuf::from("/var/lib/flatpak/exports/share/icons")));
+        assert!(paths.contains(&dirs.home.join(".local/share/flatpak/exports/share/icons")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn temp_root(tag: &str) -> PathBuf {
         let root =
             std::env::temp_dir().join(format!("linh-icons-test-{tag}-{}", std::process::id()));
@@ -152,6 +166,7 @@ mod tests {
             config_home: root.join("home/.config"),
             state_home: root.join("home/.local/state"),
             application_dirs: Vec::new(),
+            in_flatpak: false,
         }
     }
 
