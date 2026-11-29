@@ -426,7 +426,7 @@ jobs:
             echo '::error::App signature TeamIdentifier does not match APPLE_TEAM_ID.' >&2
             exit 1
           fi
-          timestamp="$(sed -n 's/^Timestamp=//p' <<< "$signature" | head -n 1)"
+          timestamp="$(sed -n 's/^Timestamp=//p' <<< "$signature" | sed -n '1p')"
           if [[ -z "$timestamp" || "$timestamp" == none ]]; then
             echo '::error::App signature has no secure timestamp.' >&2
             exit 1
@@ -566,9 +566,9 @@ jobs:
             exit 1
           fi
           echo 'MAS self-updater marker absent'
-          /usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$app/Contents/Info.plist" | grep -qx 'false'
-          /usr/libexec/PlistBuddy -c 'Print :LSApplicationCategoryType' "$app/Contents/Info.plist" | grep -qx 'public.app-category.utilities'
-          /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist" | grep -qx '13.0'
+          grep -qx 'false' <<< "$(/usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$app/Contents/Info.plist")"
+          grep -qx 'public.app-category.utilities' <<< "$(/usr/libexec/PlistBuddy -c 'Print :LSApplicationCategoryType' "$app/Contents/Info.plist")"
+          grep -qx '13.0' <<< "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = 'dev.hieutk.linh'
           proof="$RUNNER_TEMP/linh-mas-entitlements-proof.app"
           ditto "$app" "$proof"
@@ -645,11 +645,11 @@ jobs:
           PYCODE
           app='target/mas/release/bundle/macos/linh.app'
           cp "$RUNNER_TEMP/mas.provisionprofile" "$app/Contents/embedded.provisionprofile"
-          app_identity="$(security find-identity -v -p codesigning "$keychain" | sed -nE 's/.*"((3rd Party Mac Developer Application|Apple Distribution):[^"]+)".*/\1/p' | head -1)"
+          app_identity="$(security find-identity -v -p codesigning "$keychain" | sed -nE 's/.*"((3rd Party Mac Developer Application|Apple Distribution):[^"]+)".*/\1/p' | sed -n '1p')"
           test -n "$app_identity"
           codesign --force --deep --sign "$app_identity" --keychain "$keychain" --entitlements "$RUNNER_TEMP/mas-signing.entitlements" "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
-          installer_identity="$(security find-identity -v "$keychain" | sed -nE 's/.*"((3rd Party Mac Developer Installer|Mac Installer Distribution):[^"]+)".*/\1/p' | head -1)"
+          installer_identity="$(security find-identity -v "$keychain" | sed -nE 's/.*"((3rd Party Mac Developer Installer|Mac Installer Distribution):[^"]+)".*/\1/p' | sed -n '1p')"
           test -n "$installer_identity"
           productbuild --component "$app" /Applications --sign "$installer_identity" --keychain "$keychain" Linh-mas.pkg
           echo 'Signed MAS .pkg built for manual Transporter upload'

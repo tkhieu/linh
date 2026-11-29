@@ -134,16 +134,18 @@ jobs:
         run: &verify_desktop |
           set -euo pipefail
           if [ "$BUNDLE_FORMAT" = deb ]; then
-            deb="$(find target/release/bundle/deb -name '*.deb' | head -n1)"
+            deb="$(find target/release/bundle/deb -name '*.deb' -print -quit)"
             dpkg-deb -I "$deb"
-            dpkg-deb -c "$deb"
-            dpkg-deb -c "$deb" | grep -qF 'usr/share/metainfo/dev.hieutk.linh.metainfo.xml'
+            listing="$(dpkg-deb -c "$deb")"
+            printf '%s\n' "$listing"
+            grep -qF 'usr/share/metainfo/dev.hieutk.linh.metainfo.xml' <<< "$listing"
             desktop="$(dpkg-deb --fsys-tarfile "$deb" | tar -xO usr/share/applications/linh.desktop)"
             # Check that Ubuntu can resolve the package's runtime dependencies.
             sudo apt-get --simulate install "$PWD/$deb"
           else
-            rpm="$(find target/release/bundle/rpm -name '*.rpm' | head -n1)"
-            rpm -qlp "$rpm" | grep -qxF '/usr/share/metainfo/dev.hieutk.linh.metainfo.xml'
+            rpm="$(find target/release/bundle/rpm -name '*.rpm' -print -quit)"
+            listing="$(rpm -qlp "$rpm")"
+            grep -qxF '/usr/share/metainfo/dev.hieutk.linh.metainfo.xml' <<< "$listing"
             desktop="$(rpm2cpio "$rpm" | cpio -i --to-stdout ./usr/share/applications/linh.desktop 2>/dev/null)"
           fi
           echo "$desktop"
@@ -163,13 +165,15 @@ jobs:
 
           categories_line="$(grep '^Categories=' <<< "$desktop")"
           IFS=';' read -ra categories <<< "${categories_line#Categories=}"
-          printf '%s\n' "${categories[@]}" | grep -qxF 'WebBrowser' \
+          category_listing="$(printf '%s\n' "${categories[@]}")"
+          grep -qxF 'WebBrowser' <<< "$category_listing" \
             || fail "Categories does not contain exact element 'WebBrowser': $categories_line"
 
           mimetype_line="$(grep '^MimeType=' <<< "$desktop")"
           IFS=';' read -ra mimetypes <<< "${mimetype_line#MimeType=}"
           for needle in 'x-scheme-handler/http' 'x-scheme-handler/https' 'text/html'; do
-            printf '%s\n' "${mimetypes[@]}" | grep -qxF "$needle" \
+            mimetype_listing="$(printf '%s\n' "${mimetypes[@]}")"
+            grep -qxF "$needle" <<< "$mimetype_listing" \
               || fail "MimeType does not contain exact element '$needle': $mimetype_line"
           done
 
