@@ -1,0 +1,83 @@
+app-id: dev.hieutk.linh
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.node24
+command: linh
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --talk-name=org.freedesktop.Flatpak
+  - --filesystem=host-os:ro
+  - --filesystem=xdg-data/applications:ro
+  - --filesystem=xdg-data/icons:ro
+  - --filesystem=/var/lib/flatpak/exports/share:ro
+  - --filesystem=xdg-data/flatpak/exports/share:ro
+  - --filesystem=xdg-config/mimeapps.list:ro
+  - --filesystem=xdg-config/google-chrome-beta:ro
+  - --filesystem=xdg-config/google-chrome:ro
+  - --filesystem=xdg-config/chromium:ro
+  - --filesystem=xdg-config/BraveSoftware/Brave-Browser:ro
+  - --filesystem=xdg-config/microsoft-edge:ro
+  - --filesystem=xdg-config/vivaldi:ro
+  - --filesystem=~/.var/app/com.google.Chrome/config/google-chrome:ro
+  - --filesystem=~/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser:ro
+  - --filesystem=~/.var/app/com.microsoft.Edge/config/microsoft-edge:ro
+  - --filesystem=~/.var/app/com.vivaldi.Vivaldi/config/vivaldi:ro
+  - --filesystem=~/.var/app/org.chromium.Chromium/config/chromium:ro
+modules:
+  - name: linh
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node24/bin
+      env:
+        CARGO_HOME: /run/build/linh/cargo
+        CARGO_NET_OFFLINE: 'true'
+        CARGO_BUILD_JOBS: '4'
+        LINH_DIST: flathub
+        npm_config_offline: 'true'
+    build-commands:
+      - cd ui && ../pnpm-exe/pnpm install --offline --frozen-lockfile --trust-lockfile --store-dir ../flatpak-node/pnpm-store
+      - cd ui && ../pnpm-exe/pnpm build
+      - cargo build --release --locked --offline -p linh --features tauri/custom-protocol
+      - install -Dm0755 target/release/linh /app/bin/linh
+      - install -Dm0644 packaging/linux/dev.hieutk.linh.metainfo.xml /app/share/metainfo/dev.hieutk.linh.metainfo.xml
+      - sed -i 's|<launchable type="desktop-id">linh.desktop</launchable>|<launchable type="desktop-id">dev.hieutk.linh.desktop</launchable>|' /app/share/metainfo/dev.hieutk.linh.metainfo.xml
+      - install -Dm0644 packaging/flatpak/dev.hieutk.linh.desktop /app/share/applications/dev.hieutk.linh.desktop
+      - install -Dm0644 src-tauri/icons/32x32.png /app/share/icons/hicolor/32x32/apps/dev.hieutk.linh.png
+      - install -Dm0644 src-tauri/icons/128x128.png /app/share/icons/hicolor/128x128/apps/dev.hieutk.linh.png
+      - install -Dm0644 src-tauri/icons/128x128@2x.png /app/share/icons/hicolor/256x256@2/apps/dev.hieutk.linh.png
+      - install -Dm0644 src-tauri/icons/icon.png /app/share/icons/hicolor/512x512/apps/dev.hieutk.linh.png
+    sources:
+      - type: git
+        url: https://github.com/tkhieu/linh.git
+        tag: v0.4.5
+        commit: d378872f843ca7997a20b7b3475d467dc5807e3c
+        x-checker-data:
+          type: git
+          tag-pattern: ^v([0-9]+\.[0-9]+\.[0-9]+)$
+      - type: inline
+        contents: |
+          packages: []
+        dest-filename: pnpm-workspace.yaml
+      - type: file
+        path: dev.hieutk.linh.desktop
+        dest: packaging/flatpak
+      - type: archive
+        url: https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-12.11.2.tgz
+        sha512: 14aed029edb8018829a49c0ede6a68a18a6d76ebaf206a8a24f8b969cecc7675a48d4cb8e8905f621096d20ae7916282f1839fd31faf1af8ae42a2448f74a941
+        strip-components: 1
+        dest: pnpm-exe
+        only-arches: [x86_64]
+      - type: archive
+        url: https://registry.npmjs.org/@pnpm/exe.linux-arm64/-/exe.linux-arm64-12.11.2.tgz
+        sha512: e9ef190105301570161c71efe457ac5aa7ff9042b4e30ba2b41bf97ff831ce40b40e205f6a2c6bf9ffba25079d7bc485e098b92dc33054525bcc0b5f7e95b112
+        strip-components: 1
+        dest: pnpm-exe
+        only-arches: [aarch64]
+      - cargo-sources.json
+      - node-sources.json

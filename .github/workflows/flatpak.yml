@@ -1,0 +1,78 @@
+name: Flatpak
+
+on:
+  pull_request:
+    paths:
+      - packaging/flatpak/**
+      - Cargo.lock
+      - ui/pnpm-lock.yaml
+      - .github/workflows/flatpak.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sources:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check generated offline sources
+        run: |
+          ./packaging/flatpak/update-sources.sh
+          git diff --exit-code -- packaging/flatpak/cargo-sources.json packaging/flatpak/node-sources.json
+
+  build:
+    needs: sources
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    env:
+      FLATPAK_SYSTEM_DIR: /tmp/linh-flatpak-system
+      FLATPAK_SYSTEM_CACHE_DIR: /tmp/linh-flatpak-system-cache
+    steps:
+      - uses: actions/checkout@v4
+      - name: Initialize writable Flatpak installation
+        run: |
+          mkdir -p "$FLATPAK_SYSTEM_DIR"
+          ostree --repo="$FLATPAK_SYSTEM_DIR/repo" init --mode=bare-user-only
+          flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+      - name: Build and upload bundle
+        id: builder
+        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: packaging/flatpak/dev.hieutk.linh.yml
+          bundle: dev.hieutk.linh.flatpak
+          upload-artifact: true
+          mirror-screenshots-url: https://dl.flathub.org/media
+      - name: Lint manifest
+        if: ${{ always() && steps.builder.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          result="$(flatpak-builder-lint manifest packaging/flatpak/dev.hieutk.linh.yml 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "$result"
+          summary="$(printf '%s' "$result" | python3 -c 'import json, sys; data = json.load(sys.stdin); print(", ".join(data.get("errors", []) + data.get("warnings", [])))' 2>/dev/null || true)"
+          if [[ -n "$summary" || "$status" -ne 0 ]]; then
+            echo "::warning::Flatpak manifest lint: ${summary:-exited with status $status; see log}"
+          fi
+          exit "$status"
+      - name: Lint repository
+        if: ${{ always() && steps.builder.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          result="$(flatpak-builder-lint repo repo 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "$result"
+          summary="$(printf '%s' "$result" | python3 -c 'import json, sys; data = json.load(sys.stdin); print(", ".join(data.get("errors", []) + data.get("warnings", [])))' 2>/dev/null || true)"
+          if [[ -n "$summary" || "$status" -ne 0 ]]; then
+            echo "::warning::Flatpak repository lint: ${summary:-exited with status $status; see log}"
+          fi
+          exit "$status"

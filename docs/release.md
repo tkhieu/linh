@@ -360,6 +360,80 @@ set; nothing here submits it anywhere. Getting it in front of Microsoft
 still needs a human: see "Store MSIX" below for the manual Partner Center
 upload.
 
+## Flathub
+
+The Flatpak manifest is `packaging/flatpak/dev.hieutk.linh.yml`. It builds the
+tagged source with `LINH_DIST=flathub`, embeds the pnpm/Vite UI, and compiles
+the Tauri binary with `tauri/custom-protocol`. The GNOME 51 runtime provides
+WebKitGTK 4.1; its 26.08 SDK base has Rust stable and Node 24 extensions.
+The app's own updater is inactive for this distribution: Flathub supplies
+updates. Config that would normally live in `~/.config/linh` lives in
+`~/.var/app/dev.hieutk.linh/config/linh` in the sandbox.
+
+Regenerate and commit both offline source lists whenever `Cargo.lock` or
+`ui/pnpm-lock.yaml` changes:
+
+```sh
+./packaging/flatpak/update-sources.sh
+git add packaging/flatpak/cargo-sources.json packaging/flatpak/node-sources.json
+```
+
+The script pins flatpak-builder-tools. Build locally from the v0.4.5 tag with
+`flatpak run org.flatpak.Builder --user --install-deps-from=flathub --force-clean
+--repo=/tmp/linh-flatpak-repo /tmp/linh-flatpak-build
+packaging/flatpak/dev.hieutk.linh.yml`. The build commands themselves run
+offline. Run `flatpak run --command=flatpak-builder-lint org.flatpak.Builder
+manifest packaging/flatpak/dev.hieutk.linh.yml` and the same command with
+`repo /tmp/linh-flatpak-repo` before submission.
+
+Owner submission steps:
+
+1. Capture and publish at least two real screenshots, including Settings and
+   the picker, with stable public HTTPS URLs in the AppStream metainfo. The
+   currently referenced `docs/screenshots/settings-rules.png` is a placeholder
+   until those images are published. The repo linter rejects this missing URL;
+   the CI build mirrors published screenshots to its OSTree repository.
+2. Fork `flathub/flathub`, create its `new-pr` branch, and submit a PR for
+   `dev.hieutk.linh`. Include only the manifest, desktop file and the generated
+   cargo/node JSON files from `packaging/flatpak/` in the app's Flathub repo.
+   Do not copy the regeneration script or CI workflow there.
+3. Verify control of `hieutk.dev` through the Flathub developer portal for
+   the reverse-domain ID `dev.hieutk.linh`. Publish a reachable HTTPS site at
+   `https://hieutk.dev/`: the current linter reports
+   `appid-url-not-reachable` while the domain has no DNS response.
+4. In the submission PR, explain the unusual permission: "Linh routes each
+   incoming link to a user-selected host browser, profile, private window, or
+   Flatpak browser. It must preserve the selected desktop entry's exact Exec
+   arguments; the OpenURI portal cannot express those options. Linh therefore
+   uses `flatpak-spawn --host` to launch that browser and needs
+   `--talk-name=org.freedesktop.Flatpak`." Include these read-only filesystem
+   justifications, with each exact grant listed in `packaging/flatpak/README.md`:
+
+   - `host-os:ro`, `xdg-data/applications:ro`, and both Flatpak export grants:
+     discover the native and Flatpak desktop entries and icons Linh offers.
+   - `xdg-data/icons:ro`: discover the user's installed application icons.
+   - `xdg-config/mimeapps.list:ro`: identify the user's default HTTP/HTTPS handler.
+   - The six `xdg-config/<browser>:ro` grants: read each native Chromium-family
+     browser's `Local State` profile list without write access.
+   - The five `~/.var/app/<browser-id>/config/<browser>:ro` grants: read each
+     Flatpak Chromium-family browser's `Local State` profile list without write
+     access. These other-app data grants need explicit Flathub review; the
+     owner should retain or narrow them based on that review.
+
+The Flatpak CI build and bundle remain blocking. Its manifest and repository
+lint steps temporarily use `continue-on-error: true` and emit warning summaries
+while the owner publishes `https://hieutk.dev/`, verifies the domain, publishes
+real screenshots, and obtains Flathub permission exceptions. Once those
+prerequisites are complete and both lint commands pass, remove the two
+`continue-on-error: true` lines from `.github/workflows/flatpak.yml` to make
+both checks blocking again.
+
+Once accepted, maintain the separate Flathub repository `dev.hieutk.linh`.
+The manifest's `x-checker-data` watches new `vMAJOR.MINOR.PATCH` git tags;
+Flathub's bot proposes tag and commit updates as PRs. For each release, update
+the generated source lists from the new lockfiles, review the bot PR, and let
+Flathub build and publish the approved update.
+
 ## Fedora (Copr)
 
 `.github/workflows/copr.yml` builds `packaging/copr/linh.spec` into an SRPM
