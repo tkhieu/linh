@@ -33,6 +33,16 @@ function errorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason)
 }
 
+/** Like `Promise.allSettled`'s per-item result, for a promise that's
+ * awaited on its own rather than passed to `allSettled` directly — so it
+ * can be started now and settled (without throwing) at a later await. */
+function settled<T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> {
+  return promise.then(
+    (value): PromiseFulfilledResult<T> => ({ status: 'fulfilled', value }),
+    (reason): PromiseRejectedResult => ({ status: 'rejected', reason }),
+  )
+}
+
 function targetOptions(targets: BrowserTarget[]) {
   return targets.map(({ key, label }) => <option key={key} value={key}>{label}</option>)
 }
@@ -111,6 +121,12 @@ export function SettingsApp() {
   const [error, setError] = useState('')
   const [saveStatus, setSaveStatus] = useState<'idle' | 'visible' | 'fading'>('idle')
   const saveStatusTimers = useRef<{ hide?: number; remove?: number }>({})
+  /** False once the component has unmounted, so a save that resolves
+   * afterward never updates state or schedules a confirmation timer. */
+  const mountedRef = useRef(true)
+  /** Bumped on every local edit, so a save that resolves after a later
+   * edit can tell its own draft is stale and must not overwrite it. */
+  const editGenerationRef = useRef(0)
   const [busy, setBusy] = useState(false)
   const [rescanning, setRescanning] = useState(false)
   const [draft, setDraft] = useState<RuleDraft | null>(null)
@@ -121,16 +137,47 @@ export function SettingsApp() {
   const [traceInput, setTraceInput] = useState('')
   const targets = useMemo(() => deriveTargets(browsers, caps?.restrict_profile_private), [browsers, caps])
 
-  async function reload() {
-    const [nextBrowsers, nextCaps, isDefault] = await Promise.all([
-      listBrowsers(), getPlatformCaps(), isDefaultBrowser(),
-    ])
-    const nextConfig = await getConfig()
-    setConfig(nextConfig)
-    setBrowsers(nextBrowsers)
-    setCaps(nextCaps)
-    setIsDefault(isDefault)
+  /** Refreshes browsers/caps/default-browser status, plus `config` —
+   * unless `editGenerationAtSave` is passed and a local edit has landed
+   * since (the ref has moved on by the time every refresh call has
+   * settled), in which case the fetched config is discarded so it can't
+   * clobber that newer, unsaved draft. Each of the four calls is applied
+   * independently (one rejecting never withholds the others), and any
+   * rejection is reported back instead of being silently dropped.
+   *
+   * `getConfig()` isn't started until `listBrowsers()` has settled:
+   * `refresh_browsers` on the backend migrates browser aliases into the
+   * in-memory config before `get_config` reads it, so starting them
+   * together could read config before that migration landed, applying
+   * stale pre-migration browser IDs over a real "Settings saved." —
+   * the same ordering the first load already relies on (`listBrowsers`
+   * before `getConfig`, see the "loads config after browser refresh can
+   * migrate aliases" test). `getPlatformCaps()`/`isDefaultBrowser()`
+   * carry no such dependency, so they still run alongside `listBrowsers`. */
+  async function reload(editGenerationAtSave?: number): Promise<{ applied: boolean; failure?: string }> {
+    const browsersSettled = settled(listBrowsers())
+    const capsSettled = settled(getPlatformCaps())
+    const defaultSettled = settled(isDefaultBrowser())
+    const browsersResult = await browsersSettled
+    const configResult = await settled(getConfig())
+    const [capsResult, defaultResult] = await Promise.all([capsSettled, defaultSettled])
+    if (!mountedRef.current) return { applied: false }
+    if (browsersResult.status === 'fulfilled') setBrowsers(browsersResult.value)
+    if (capsResult.status === 'fulfilled') setCaps(capsResult.value)
+    if (defaultResult.status === 'fulfilled') setIsDefault(defaultResult.value)
+    if (browsersResult.status === 'rejected') return { applied: false, failure: errorMessage(browsersResult.reason) }
+    if (capsResult.status === 'rejected') return { applied: false, failure: errorMessage(capsResult.reason) }
+    if (defaultResult.status === 'rejected') return { applied: false, failure: errorMessage(defaultResult.reason) }
+    if (configResult.status === 'rejected') return { applied: false, failure: errorMessage(configResult.reason) }
+    if (editGenerationAtSave !== undefined && editGenerationAtSave !== editGenerationRef.current) return { applied: false }
+    setConfig(configResult.value)
+    return { applied: true }
   }
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   useEffect(() => {
     let mounted = true
@@ -172,20 +219,27 @@ export function SettingsApp() {
   useEffect(() => clearSaveStatusTimers, [])
 
   function showSaveStatus() {
+    if (!mountedRef.current) return
     clearSaveStatusTimers()
     setSaveStatus('visible')
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const reduceMotion = typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches
     saveStatusTimers.current.hide = window.setTimeout(() => {
+      if (!mountedRef.current) return
       if (reduceMotion) {
         setSaveStatus('idle')
         return
       }
       setSaveStatus('fading')
-      saveStatusTimers.current.remove = window.setTimeout(() => setSaveStatus('idle'), SAVE_STATUS_FADE_MS)
+      saveStatusTimers.current.remove = window.setTimeout(() => {
+        if (!mountedRef.current) return
+        setSaveStatus('idle')
+      }, SAVE_STATUS_FADE_MS)
     }, SAVE_STATUS_VISIBLE_MS)
   }
 
   function updateConfig(patch: Partial<Config>) {
+    editGenerationRef.current += 1
     setConfig((current) => current ? { ...current, ...patch } : current)
     clearSaveStatusTimers()
     setSaveStatus('idle')
@@ -291,15 +345,22 @@ export function SettingsApp() {
     setError('')
     clearSaveStatusTimers()
     setSaveStatus('idle')
+    const editGenerationAtSave = editGenerationRef.current
     try {
       await saveConfig(config)
-      await reload()
-      showSaveStatus()
     } catch (reason) {
-      setError(errorMessage(reason))
-    } finally {
-      setBusy(false)
+      if (mountedRef.current) setError(errorMessage(reason))
+      if (mountedRef.current) setBusy(false)
+      return
     }
+    // The save itself already succeeded: a failure refreshing afterward
+    // must never look like the save failed, so it gets its own message
+    // instead of the plain save-error one `saveConfig` throwing uses.
+    const { applied, failure } = await reload(editGenerationAtSave)
+    if (!mountedRef.current) return
+    if (failure) setError(`Settings saved, but refreshing failed: ${failure}`)
+    else if (applied) showSaveStatus()
+    setBusy(false)
   }
 
   /** Refreshes only the detected browsers/capabilities/default-browser

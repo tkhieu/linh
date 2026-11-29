@@ -579,12 +579,13 @@ describe('SettingsApp', () => {
   describe('save confirmation', () => {
     beforeEach(() => {
       // jsdom has no matchMedia implementation at all.
-      window.matchMedia = vi.fn().mockReturnValue({ matches: false })
+      vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }))
       vi.useFakeTimers({ shouldAdvanceTime: true })
     })
 
     afterEach(() => {
       vi.useRealTimers()
+      vi.unstubAllGlobals()
     })
 
     it('renders the confirmation before the Save settings button and fades it out after ~4s', async () => {
@@ -640,6 +641,129 @@ describe('SettingsApp', () => {
 
       await act(async () => { vi.advanceTimersByTime(10000) })
       expect(screen.getByRole('alert')).toHaveTextContent('disk full')
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    })
+
+    it('shows the confirmation with no error when window.matchMedia is unavailable', async () => {
+      vi.stubGlobal('matchMedia', undefined)
+      render(<SettingsApp />)
+      await screen.findByLabelText('Primary browser')
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      await waitFor(() => expect(api.saveConfig).toHaveBeenCalledOnce())
+      const status = await screen.findByRole('status')
+      expect(status).toHaveTextContent('Settings saved.')
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+
+    it('schedules no timers and updates no state after unmount, even once a pending save resolves', async () => {
+      let resolveSave: (() => void) | undefined
+      api.saveConfig.mockImplementation(() => new Promise<void>((resolve) => { resolveSave = resolve }))
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const { unmount } = render(<SettingsApp />)
+      await screen.findByLabelText('Primary browser')
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      await waitFor(() => expect(api.saveConfig).toHaveBeenCalledOnce())
+
+      unmount()
+      resolveSave?.()
+      await act(async () => {
+        for (let i = 0; i < 10; i++) await Promise.resolve()
+      })
+
+      expect(vi.getTimerCount()).toBe(0)
+      expect(consoleError).not.toHaveBeenCalled()
+      consoleError.mockRestore()
+    })
+
+    it('keeps an edit made during a pending save and does not confirm a stale draft', async () => {
+      let resolveSave: (() => void) | undefined
+      api.saveConfig.mockImplementation(() => new Promise<void>((resolve) => { resolveSave = resolve }))
+      render(<SettingsApp />)
+      await screen.findByLabelText('Primary browser')
+      const promptMode = screen.getByLabelText('Prompt mode') as HTMLSelectElement
+      expect(promptMode.value).toBe('never')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      await waitFor(() => expect(api.saveConfig).toHaveBeenCalledOnce())
+
+      fireEvent.change(promptMode, { target: { value: 'always' } })
+      expect(promptMode.value).toBe('always')
+
+      resolveSave?.()
+      await act(async () => {
+        for (let i = 0; i < 10; i++) await Promise.resolve()
+      })
+
+      expect(promptMode.value).toBe('always')
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    })
+
+    it('shows no confirmation and keeps an edit made while the post-save refresh is pending, once that refresh rejects', async () => {
+      render(<SettingsApp />)
+      await screen.findByLabelText('Primary browser')
+      const promptMode = screen.getByLabelText('Prompt mode') as HTMLSelectElement
+      expect(promptMode.value).toBe('never')
+
+      let rejectConfig: ((reason: unknown) => void) | undefined
+      api.getConfig.mockImplementation(() => new Promise((_resolve, reject) => { rejectConfig = reject }))
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      await waitFor(() => expect(api.saveConfig).toHaveBeenCalledOnce())
+      await act(async () => { await Promise.resolve() })
+
+      // Edit while the post-save refresh (including this getConfig call) is still in flight.
+      fireEvent.change(promptMode, { target: { value: 'always' } })
+      expect(promptMode.value).toBe('always')
+
+      rejectConfig?.(new Error('offline'))
+      await act(async () => {
+        for (let i = 0; i < 10; i++) await Promise.resolve()
+      })
+
+      expect(promptMode.value).toBe('always')
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+      expect(screen.getByRole('alert')).toHaveTextContent('Settings saved, but refreshing failed: offline')
+    })
+
+    it('applies the refreshed browser list even when the post-save getConfig refresh rejects, with no green confirmation', async () => {
+      render(<SettingsApp />)
+      await screen.findByLabelText('Primary browser')
+      openSection('Browsers')
+      const shownBrowsers = screen.getByRole('list', { name: 'Shown browsers' })
+      expect(within(shownBrowsers).getByText('Google Chrome')).toBeInTheDocument()
+
+      api.listBrowsers.mockResolvedValue([firefox])
+      api.getConfig.mockRejectedValue(new Error('offline'))
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('Settings saved, but refreshing failed: offline')
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+      expect(within(shownBrowsers).queryByText('Google Chrome')).not.toBeInTheDocument()
+      expect(within(shownBrowsers).getByText('Firefox')).toBeInTheDocument()
+    })
+
+    it('reads config only after the post-save browser refresh settles', async () => {
+      render(<SettingsApp />)
+      await screen.findByLabelText('Primary browser')
+      expect(api.getConfig).toHaveBeenCalledOnce()
+
+      let resolveBrowsers: ((value: typeof chrome[]) => void) | undefined
+      api.listBrowsers.mockImplementation(() => new Promise((resolve) => { resolveBrowsers = resolve }))
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      await waitFor(() => expect(api.saveConfig).toHaveBeenCalledOnce())
+      await act(async () => {
+        for (let i = 0; i < 5; i++) await Promise.resolve()
+      })
+
+      // The post-save refresh's listBrowsers() is still pending, so its
+      // getConfig() must not have started yet — only the first load's call
+      // should have happened so far.
+      expect(api.getConfig).toHaveBeenCalledOnce()
+
+      resolveBrowsers?.([chrome, firefox])
+      await waitFor(() => expect(api.getConfig).toHaveBeenCalledTimes(2))
     })
   })
 })
