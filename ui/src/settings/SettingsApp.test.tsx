@@ -697,5 +697,50 @@ describe('SettingsApp', () => {
       expect(promptMode.value).toBe('always')
       expect(screen.queryByRole('status')).not.toBeInTheDocument()
     })
+
+    it('shows no confirmation and keeps an edit made while the post-save refresh is pending, once that refresh rejects', async () => {
+      render(<SettingsApp />)
+      await screen.findByLabelText('Primary browser')
+      const promptMode = screen.getByLabelText('Prompt mode') as HTMLSelectElement
+      expect(promptMode.value).toBe('never')
+
+      let rejectConfig: ((reason: unknown) => void) | undefined
+      api.getConfig.mockImplementation(() => new Promise((_resolve, reject) => { rejectConfig = reject }))
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      await waitFor(() => expect(api.saveConfig).toHaveBeenCalledOnce())
+      await act(async () => { await Promise.resolve() })
+
+      // Edit while the post-save refresh (including this getConfig call) is still in flight.
+      fireEvent.change(promptMode, { target: { value: 'always' } })
+      expect(promptMode.value).toBe('always')
+
+      rejectConfig?.(new Error('offline'))
+      await act(async () => {
+        for (let i = 0; i < 10; i++) await Promise.resolve()
+      })
+
+      expect(promptMode.value).toBe('always')
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+      expect(screen.getByRole('alert')).toHaveTextContent('Settings saved, but refreshing failed: offline')
+    })
+
+    it('applies the refreshed browser list even when the post-save getConfig refresh rejects, with no green confirmation', async () => {
+      render(<SettingsApp />)
+      await screen.findByLabelText('Primary browser')
+      openSection('Browsers')
+      const shownBrowsers = screen.getByRole('list', { name: 'Shown browsers' })
+      expect(within(shownBrowsers).getByText('Google Chrome')).toBeInTheDocument()
+
+      api.listBrowsers.mockResolvedValue([firefox])
+      api.getConfig.mockRejectedValue(new Error('offline'))
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('Settings saved, but refreshing failed: offline')
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+      expect(within(shownBrowsers).queryByText('Google Chrome')).not.toBeInTheDocument()
+      expect(within(shownBrowsers).getByText('Firefox')).toBeInTheDocument()
+    })
   })
 })

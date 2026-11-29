@@ -129,21 +129,26 @@ export function SettingsApp() {
 
   /** Refreshes browsers/caps/default-browser status, plus `config` —
    * unless `editGenerationAtSave` is passed and a local edit has landed
-   * since (the ref has moved on), in which case the fetched config is
-   * discarded so it can't clobber that newer, unsaved draft. Returns
-   * whether the fetched config was applied. */
-  async function reload(editGenerationAtSave?: number): Promise<boolean> {
-    const [nextBrowsers, nextCaps, isDefault] = await Promise.all([
-      listBrowsers(), getPlatformCaps(), isDefaultBrowser(),
+   * since (the ref has moved on by the time every refresh call has
+   * settled), in which case the fetched config is discarded so it can't
+   * clobber that newer, unsaved draft. Each of the four calls is applied
+   * independently (one rejecting never withholds the others), and any
+   * rejection is reported back instead of being silently dropped. */
+  async function reload(editGenerationAtSave?: number): Promise<{ applied: boolean; failure?: string }> {
+    const [browsersResult, capsResult, defaultResult, configResult] = await Promise.allSettled([
+      listBrowsers(), getPlatformCaps(), isDefaultBrowser(), getConfig(),
     ])
-    const nextConfig = await getConfig()
-    if (!mountedRef.current) return false
-    setBrowsers(nextBrowsers)
-    setCaps(nextCaps)
-    setIsDefault(isDefault)
-    if (editGenerationAtSave !== undefined && editGenerationAtSave !== editGenerationRef.current) return false
-    setConfig(nextConfig)
-    return true
+    if (!mountedRef.current) return { applied: false }
+    if (browsersResult.status === 'fulfilled') setBrowsers(browsersResult.value)
+    if (capsResult.status === 'fulfilled') setCaps(capsResult.value)
+    if (defaultResult.status === 'fulfilled') setIsDefault(defaultResult.value)
+    if (browsersResult.status === 'rejected') return { applied: false, failure: errorMessage(browsersResult.reason) }
+    if (capsResult.status === 'rejected') return { applied: false, failure: errorMessage(capsResult.reason) }
+    if (defaultResult.status === 'rejected') return { applied: false, failure: errorMessage(defaultResult.reason) }
+    if (configResult.status === 'rejected') return { applied: false, failure: errorMessage(configResult.reason) }
+    if (editGenerationAtSave !== undefined && editGenerationAtSave !== editGenerationRef.current) return { applied: false }
+    setConfig(configResult.value)
+    return { applied: true }
   }
 
   useEffect(() => {
@@ -325,17 +330,13 @@ export function SettingsApp() {
       if (mountedRef.current) setBusy(false)
       return
     }
-    // The save itself already succeeded: a failure past this point
-    // (refreshing browsers/caps, or a stale draft) must never be
-    // reported as a save error, since nothing here can undo it.
-    let draftStillCurrent = editGenerationAtSave === editGenerationRef.current
-    try {
-      draftStillCurrent = await reload(editGenerationAtSave)
-    } catch {
-      // Best-effort refresh; the save itself already landed.
-    }
+    // The save itself already succeeded: a failure refreshing afterward
+    // must never look like the save failed, so it gets its own message
+    // instead of the plain save-error one `saveConfig` throwing uses.
+    const { applied, failure } = await reload(editGenerationAtSave)
     if (!mountedRef.current) return
-    if (draftStillCurrent) showSaveStatus()
+    if (failure) setError(`Settings saved, but refreshing failed: ${failure}`)
+    else if (applied) showSaveStatus()
     setBusy(false)
   }
 
