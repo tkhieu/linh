@@ -742,5 +742,28 @@ describe('SettingsApp', () => {
       expect(within(shownBrowsers).queryByText('Google Chrome')).not.toBeInTheDocument()
       expect(within(shownBrowsers).getByText('Firefox')).toBeInTheDocument()
     })
+
+    it('reads config only after the post-save browser refresh settles', async () => {
+      render(<SettingsApp />)
+      await screen.findByLabelText('Primary browser')
+      expect(api.getConfig).toHaveBeenCalledOnce()
+
+      let resolveBrowsers: ((value: typeof chrome[]) => void) | undefined
+      api.listBrowsers.mockImplementation(() => new Promise((resolve) => { resolveBrowsers = resolve }))
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      await waitFor(() => expect(api.saveConfig).toHaveBeenCalledOnce())
+      await act(async () => {
+        for (let i = 0; i < 5; i++) await Promise.resolve()
+      })
+
+      // The post-save refresh's listBrowsers() is still pending, so its
+      // getConfig() must not have started yet — only the first load's call
+      // should have happened so far.
+      expect(api.getConfig).toHaveBeenCalledOnce()
+
+      resolveBrowsers?.([chrome, firefox])
+      await waitFor(() => expect(api.getConfig).toHaveBeenCalledTimes(2))
+    })
   })
 })

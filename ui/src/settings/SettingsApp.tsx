@@ -33,6 +33,16 @@ function errorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason)
 }
 
+/** Like `Promise.allSettled`'s per-item result, for a promise that's
+ * awaited on its own rather than passed to `allSettled` directly — so it
+ * can be started now and settled (without throwing) at a later await. */
+function settled<T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> {
+  return promise.then(
+    (value): PromiseFulfilledResult<T> => ({ status: 'fulfilled', value }),
+    (reason): PromiseRejectedResult => ({ status: 'rejected', reason }),
+  )
+}
+
 function targetOptions(targets: BrowserTarget[]) {
   return targets.map(({ key, label }) => <option key={key} value={key}>{label}</option>)
 }
@@ -133,11 +143,24 @@ export function SettingsApp() {
    * settled), in which case the fetched config is discarded so it can't
    * clobber that newer, unsaved draft. Each of the four calls is applied
    * independently (one rejecting never withholds the others), and any
-   * rejection is reported back instead of being silently dropped. */
+   * rejection is reported back instead of being silently dropped.
+   *
+   * `getConfig()` isn't started until `listBrowsers()` has settled:
+   * `refresh_browsers` on the backend migrates browser aliases into the
+   * in-memory config before `get_config` reads it, so starting them
+   * together could read config before that migration landed, applying
+   * stale pre-migration browser IDs over a real "Settings saved." —
+   * the same ordering the first load already relies on (`listBrowsers`
+   * before `getConfig`, see the "loads config after browser refresh can
+   * migrate aliases" test). `getPlatformCaps()`/`isDefaultBrowser()`
+   * carry no such dependency, so they still run alongside `listBrowsers`. */
   async function reload(editGenerationAtSave?: number): Promise<{ applied: boolean; failure?: string }> {
-    const [browsersResult, capsResult, defaultResult, configResult] = await Promise.allSettled([
-      listBrowsers(), getPlatformCaps(), isDefaultBrowser(), getConfig(),
-    ])
+    const browsersSettled = settled(listBrowsers())
+    const capsSettled = settled(getPlatformCaps())
+    const defaultSettled = settled(isDefaultBrowser())
+    const browsersResult = await browsersSettled
+    const configResult = await settled(getConfig())
+    const [capsResult, defaultResult] = await Promise.all([capsSettled, defaultSettled])
     if (!mountedRef.current) return { applied: false }
     if (browsersResult.status === 'fulfilled') setBrowsers(browsersResult.value)
     if (capsResult.status === 'fulfilled') setCaps(capsResult.value)
