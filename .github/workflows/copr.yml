@@ -167,7 +167,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          srpm="$(find /tmp/srpm -name '*.src.rpm' | head -n1)"
+          srpm="$(find /tmp/srpm -name '*.src.rpm' -print -quit)"
           # Without `--nowait`, copr-cli blocks until the build finishes
           # on every requested chroot and exits non-zero if any fails.
           copr-cli build --enable-net on \
