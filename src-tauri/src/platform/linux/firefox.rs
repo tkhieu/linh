@@ -1,5 +1,6 @@
 //! Firefox-family catalog discovery and Linux profile-lock detection.
 
+use std::env;
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,14 @@ use crate::platform::logging::log_line;
 
 /// Return profiles from the catalog belonging to this desktop entry's install.
 pub fn profiles_for(browser: &Browser, dirs: &Dirs) -> Vec<BrowserProfile> {
-    for root in catalog_roots(browser, &dirs.home) {
+    let config_home = if dirs.in_flatpak {
+        // Linh's own XDG_CONFIG_HOME belongs to its sandbox, not the host browser.
+        dirs.home.join(".config")
+    } else {
+        dirs.config_home.clone()
+    };
+    let force_legacy = !dirs.in_flatpak && env::var("MOZ_LEGACY_HOME").as_deref() == Ok("1");
+    for root in catalog_roots(browser, &dirs.home, &config_home, force_legacy) {
         if !root.join("profiles.ini").is_file() {
             continue;
         }
@@ -43,24 +51,59 @@ pub fn profiles_for(browser: &Browser, dirs: &Dirs) -> Vec<BrowserProfile> {
     Vec::new()
 }
 
-/// Candidate roots in priority order. XDG wins over legacy when both have
-/// catalogs; each browser install is kept separate from other install kinds.
-fn catalog_roots(browser: &Browser, home: &Path) -> Vec<PathBuf> {
+/// Firefox's GetLegacyOrXDGHomePath chooses the legacy app-data directory
+/// when LegacyHomeExists or MOZ_LEGACY_HOME=1; only then does it consult
+/// XDG_CONFIG_HOME. LibreWolf's current build additionally requires a
+/// profiles.ini in its legacy root. Source:
+/// https://searchfox.org/firefox-main/source/toolkit/xre/nsXREDirProvider.cpp#3590-3623
+/// https://librewolf.net/docs/faq/#how-do-i-migrate-to-the-new-xdg-paths
+fn legacy_or_xdg(
+    legacy: PathBuf,
+    xdg: PathBuf,
+    force_legacy: bool,
+    requires_catalog: bool,
+) -> Vec<PathBuf> {
+    let has_legacy = if requires_catalog {
+        legacy.join("profiles.ini").is_file()
+    } else {
+        legacy.is_dir()
+    };
+    vec![if has_legacy || force_legacy {
+        legacy
+    } else {
+        xdg
+    }]
+}
+
+fn catalog_roots(
+    browser: &Browser,
+    home: &Path,
+    config_home: &Path,
+    force_legacy: bool,
+) -> Vec<PathBuf> {
     match &browser.install {
         InstallKind::Flatpak { app_id } => match app_id.as_str() {
-            "org.mozilla.firefox" => vec![
-                home.join(".var/app/org.mozilla.firefox/config/mozilla/firefox"),
+            "org.mozilla.firefox" => legacy_or_xdg(
                 home.join(".var/app/org.mozilla.firefox/.mozilla/firefox"),
-            ],
-            "io.gitlab.librewolf-community" => vec![
-                home.join(".var/app/io.gitlab.librewolf-community/config/librewolf/librewolf"),
+                home.join(".var/app/org.mozilla.firefox/config/mozilla/firefox"),
+                false,
+                false,
+            ),
+            "io.gitlab.librewolf-community" => legacy_or_xdg(
                 home.join(".var/app/io.gitlab.librewolf-community/.librewolf"),
-            ],
-            "app.zen_browser.zen" => vec![
-                home.join(".var/app/app.zen_browser.zen/config/zen"),
-                home.join(".var/app/app.zen_browser.zen/.zen"),
-                home.join(".var/app/app.zen_browser.zen/zen"),
-            ],
+                home.join(".var/app/io.gitlab.librewolf-community/config/librewolf/librewolf"),
+                false,
+                true,
+            ),
+            "app.zen_browser.zen" => {
+                let app_home = home.join(".var/app/app.zen_browser.zen");
+                let legacy = if app_home.join(".zen").is_dir() {
+                    app_home.join(".zen")
+                } else {
+                    app_home.join("zen")
+                };
+                legacy_or_xdg(legacy, app_home.join("config/zen"), false, false)
+            }
             _ => Vec::new(),
         },
         InstallKind::Native { exec } => {
@@ -70,12 +113,19 @@ fn catalog_roots(browser: &Browser, home: &Path) -> Vec<PathBuf> {
                 exec.to_ascii_lowercase()
             );
             if identity.contains("librewolf") {
-                vec![
-                    home.join(".config/librewolf/librewolf"),
+                legacy_or_xdg(
                     home.join(".librewolf"),
-                ]
+                    config_home.join("librewolf/librewolf"),
+                    force_legacy,
+                    true,
+                )
             } else if identity.contains("zen") {
-                vec![home.join(".config/zen"), home.join(".zen")]
+                legacy_or_xdg(
+                    home.join(".zen"),
+                    config_home.join("zen"),
+                    force_legacy,
+                    false,
+                )
             } else if identity.contains("firefox") {
                 if identity.contains("/snap/bin/firefox")
                     || identity.contains("snap run firefox")
@@ -83,10 +133,12 @@ fn catalog_roots(browser: &Browser, home: &Path) -> Vec<PathBuf> {
                 {
                     vec![home.join("snap/firefox/common/.mozilla/firefox")]
                 } else {
-                    vec![
-                        home.join(".config/mozilla/firefox"),
+                    legacy_or_xdg(
                         home.join(".mozilla/firefox"),
-                    ]
+                        config_home.join("mozilla/firefox"),
+                        force_legacy,
+                        false,
+                    )
                 }
             } else {
                 Vec::new()
@@ -136,6 +188,9 @@ pub fn target_profile_running(browser: &Browser, target: &Target) -> bool {
 fn profile_running(path: &Path) -> bool {
     if let Ok(link) = fs::read_link(path.join("lock")) {
         let link = link.to_string_lossy();
+        // Firefox's Linux symlink target is <ip>:+<pid>. The IP can change
+        // across network namespaces, while the PID is enough to reject a
+        // stale lock; leave the address uninterpreted.
         if let Some((_, pid)) = link.rsplit_once(":+") {
             if let Ok(pid) = pid.parse::<u32>() {
                 return pid > 0 && Path::new("/proc").join(pid.to_string()).exists();
@@ -279,42 +334,89 @@ mod tests {
             ),
         ];
         for (browser, expected) in cases {
-            assert_eq!(catalog_roots(&browser, home)[0], home.join(expected));
+            assert_eq!(
+                catalog_roots(&browser, home, &home.join(".config"), false)[0],
+                home.join(expected)
+            );
         }
     }
 
     #[test]
-    fn prefers_xdg_catalog_and_falls_back_to_legacy() {
-        let temp = temp_root("catalog");
-        let home = temp.as_path();
+    fn legacy_catalog_wins_when_both_roots_exist() {
+        // Firefox's GetLegacyOrXDGHomePath checks LegacyHomeExists before
+        // XDG_CONFIG_HOME. LibreWolf's FAQ and Zen's compatibility note
+        // confirm the same precedence for initialized legacy catalogs.
+        // https://searchfox.org/firefox-main/source/toolkit/xre/nsXREDirProvider.cpp#3590-3623
+        // https://librewolf.net/docs/faq/#how-do-i-migrate-to-the-new-xdg-paths
+        // https://github.com/zen-browser/desktop/discussions/12366
+        for (id, legacy, xdg) in [
+            ("firefox", ".mozilla/firefox", ".config/mozilla/firefox"),
+            ("librewolf", ".librewolf", ".config/librewolf/librewolf"),
+            ("zen", ".zen", ".config/zen"),
+        ] {
+            let temp = temp_root(id);
+            let home = temp.as_path();
+            let browser = browser(
+                id,
+                InstallKind::Native {
+                    exec: format!("/usr/bin/{id} %U"),
+                },
+            );
+            let dirs = Dirs {
+                home: home.into(),
+                config_home: home.join(".config"),
+                state_home: home.join("state"),
+                application_dirs: Vec::new(),
+                in_flatpak: false,
+            };
+            for (root, name) in [(legacy, "Legacy"), (xdg, "XDG")] {
+                let root = home.join(root);
+                fs::create_dir_all(root.join("Profiles/p")).unwrap();
+                fs::write(
+                    root.join("profiles.ini"),
+                    format!("[Profile0]\nName={name}\nIsRelative=1\nPath=Profiles/p\nDefault=1\n"),
+                )
+                .unwrap();
+            }
+            assert_eq!(
+                profiles_for(&browser, &dirs)[0].display_name,
+                "Legacy",
+                "{id}"
+            );
+            fs::remove_dir_all(home.join(legacy)).unwrap();
+            assert_eq!(profiles_for(&browser, &dirs)[0].display_name, "XDG", "{id}");
+            fs::create_dir_all(home.join(legacy)).unwrap();
+            if id == "librewolf" {
+                // The packaged LibreWolf skips an empty legacy directory.
+                assert_eq!(profiles_for(&browser, &dirs)[0].display_name, "XDG");
+            } else {
+                assert!(
+                    profiles_for(&browser, &dirs).is_empty(),
+                    "{id} uses the empty legacy root"
+                );
+            }
+            fs::remove_dir_all(temp).unwrap();
+        }
+    }
+
+    #[test]
+    fn custom_xdg_root_and_forced_legacy_follow_gecko_rules() {
+        let temp = temp_root("custom-xdg");
         let browser = browser(
             "firefox",
             InstallKind::Native {
                 exec: "firefox %U".into(),
             },
         );
-        let dirs = Dirs {
-            home: home.into(),
-            config_home: home.join(".config"),
-            state_home: home.join("state"),
-            application_dirs: Vec::new(),
-            in_flatpak: false,
-        };
-        for (root, name) in [
-            (".mozilla/firefox", "Legacy"),
-            (".config/mozilla/firefox", "XDG"),
-        ] {
-            let root = home.join(root);
-            fs::create_dir_all(root.join("Profiles/p")).unwrap();
-            fs::write(
-                root.join("profiles.ini"),
-                format!("[Profile0]\nName={name}\nIsRelative=1\nPath=Profiles/p\nDefault=1\n"),
-            )
-            .unwrap();
-        }
-        assert_eq!(profiles_for(&browser, &dirs)[0].display_name, "XDG");
-        fs::remove_file(home.join(".config/mozilla/firefox/profiles.ini")).unwrap();
-        assert_eq!(profiles_for(&browser, &dirs)[0].display_name, "Legacy");
+        let custom = temp.join("custom-config");
+        assert_eq!(
+            catalog_roots(&browser, &temp, &custom, false),
+            vec![custom.join("mozilla/firefox")]
+        );
+        assert_eq!(
+            catalog_roots(&browser, &temp, &custom, true),
+            vec![temp.join(".mozilla/firefox")]
+        );
         fs::remove_dir_all(temp).unwrap();
     }
 
@@ -346,6 +448,52 @@ mod tests {
         std::os::unix::fs::symlink("127.0.0.1:+2147483647", &lock).unwrap();
         assert!(!profile_running(&temp));
         fs::write(temp.join(".parentlock"), "").unwrap();
+        assert!(!profile_running(&temp));
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn parentlock_is_live_only_while_another_process_holds_fcntl_lock() {
+        let temp = temp_root("parentlock");
+        let path = temp.join(".parentlock");
+        fs::write(&path, "").unwrap();
+        assert!(!profile_running(&temp));
+        let file = File::options().read(true).write(true).open(&path).unwrap();
+        let fd = file.as_raw_fd();
+        let mut pipe = [0; 2];
+        assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0);
+        if child == 0 {
+            unsafe {
+                libc::close(pipe[0]);
+                let mut lock = libc::flock {
+                    l_type: libc::F_WRLCK as i16,
+                    l_whence: libc::SEEK_SET as i16,
+                    l_start: 0,
+                    l_len: 0,
+                    l_pid: 0,
+                };
+                let ready: u8 = u8::from(libc::fcntl(fd, libc::F_SETLK, &mut lock) == 0);
+                libc::write(pipe[1], (&ready as *const u8).cast(), 1);
+                libc::pause();
+                libc::_exit(0);
+            }
+        }
+        unsafe {
+            libc::close(pipe[1]);
+        }
+        let mut ready = 0_u8;
+        let received = unsafe { libc::read(pipe[0], (&mut ready as *mut u8).cast(), 1) };
+        let live = profile_running(&temp);
+        unsafe {
+            libc::kill(child, libc::SIGTERM);
+            libc::waitpid(child, std::ptr::null_mut(), 0);
+            libc::close(pipe[0]);
+        }
+        assert_eq!(received, 1);
+        assert_eq!(ready, 1);
+        assert!(live);
         assert!(!profile_running(&temp));
         fs::remove_dir_all(temp).unwrap();
     }

@@ -234,6 +234,14 @@ def firefox_profiles(case, home, env, program):
         paths = {p["path"]: root / p["path"] for p in metadata["profiles"]}
         assert set(paths) == {p["id"] for p in case["profiles"]}, "fixture paths differ from scenario"
         return paths
+    if case.get("provision") == "both-roots":
+        assert case["browser"] == "firefox"
+        legacy = home / ".mozilla/firefox"
+        xdg = home / ".config/mozilla/firefox"
+        legacy.mkdir(parents=True)
+        (xdg / "Profiles/shadow").mkdir(parents=True)
+        shadow_catalog = "[Profile0]\nName=Shadow\nIsRelative=1\nPath=Profiles/shadow\nDefault=1\n"
+        (xdg / "profiles.ini").write_text(shadow_catalog, encoding="utf-8")
     # Keep profile directories outside candidate catalog roots so the
     # browser creates its actual version-specific catalog location.
     root = home / "linh-e2e-profiles" / case["browser"]
@@ -247,9 +255,14 @@ def firefox_profiles(case, home, env, program):
     ini_candidates = list(home.rglob("profiles.ini"))
     assert ini_candidates, "browser did not create profiles.ini"
     ini = configparser.ConfigParser()
-    ini.read(ini_candidates[0], encoding="utf-8")
+    ini_path = (home / ".mozilla/firefox/profiles.ini" if case.get("provision") == "both-roots"
+                else ini_candidates[0])
+    ini.read(ini_path, encoding="utf-8")
     names = {ini[s].get("Name") for s in ini.sections() if s.startswith("Profile")}
     assert {p["name"] for p in case["profiles"]}.issubset(names), "profile names absent from browser catalog"
+    if case.get("provision") == "both-roots":
+        xdg_catalog = home / ".config/mozilla/firefox/profiles.ini"
+        assert xdg_catalog.read_text(encoding="utf-8") == shadow_catalog, "Firefox modified the XDG catalog"
     return paths
 
 
