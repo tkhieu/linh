@@ -1,0 +1,16 @@
+{
+  "browser": "Firefox 161.0",
+  "method": "Firefox Marionette chrome context, SelectableProfileService.createNewProfile and updateProfile",
+  "profiles": [
+    {
+      "id": 1,
+      "path": "y58ghk0v.GroupSeed",
+      "name": "Café"
+    },
+    {
+      "id": 2,
+      "path": "M7DqJksF.Profile 1",
+      "name": "Work 🚀"
+    }
+  ]
+}
