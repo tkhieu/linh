@@ -145,9 +145,7 @@ pub fn build_launch_command_with_profile_running(
         .map_err(|e| e.to_string())?;
     if browser.family == BrowserFamily::Chromium {
         match &profile {
-            Some(ProfileKind::ChromiumDir(dir))
-                if !browser.id.to_ascii_lowercase().contains("opera") =>
-            {
+            Some(ProfileKind::ChromiumDir(dir)) => {
                 args.push(format!("--profile-directory={dir}"));
             }
             Some(ProfileKind::FirefoxPath(_)) => {
@@ -289,6 +287,29 @@ mod tests {
                 "--incognito",
                 "--single-argument",
                 url
+            ]
+        );
+    }
+
+    #[test]
+    fn opera_profile_uses_chromium_directory_flag() {
+        let browser = browser(
+            "Opera Stable",
+            BrowserFamily::Chromium,
+            r#""C:\Program Files\Opera\opera.exe" "%1""#,
+        );
+        let target = Target {
+            browser: browser.id.clone(),
+            profile: Some("Profile 1".into()),
+            private: false,
+        };
+        let command = build_launch_command(&browser, &target, "https://example.com").unwrap();
+        assert_eq!(
+            command.args,
+            [
+                "--profile-directory=Profile 1",
+                "--single-argument",
+                "https://example.com"
             ]
         );
     }

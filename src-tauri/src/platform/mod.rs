@@ -25,6 +25,7 @@ pub use macos as current;
 #[cfg(target_os = "windows")]
 pub use windows as current;
 
+pub mod chromium_profiles;
 pub mod launcher;
 pub mod logging;
 pub mod url_intake;

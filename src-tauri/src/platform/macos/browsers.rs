@@ -28,13 +28,20 @@ fn is_self(bundle_id: &str) -> bool {
 /// browser on Linux/Windows.
 fn classify(bundle_id: &str) -> (BrowserFamily, bool) {
     match bundle_id {
-        "com.google.chrome" | "com.google.chrome.beta" | "com.google.chrome.canary" => {
+        "com.google.chrome"
+        | "com.google.chrome.beta"
+        | "com.google.chrome.dev"
+        | "com.google.chrome.canary" => (BrowserFamily::Chromium, true),
+        "com.microsoft.edgemac" | "com.microsoft.edgemac.beta" | "com.microsoft.edgemac.dev" => {
             (BrowserFamily::Chromium, true)
         }
-        "com.microsoft.edgemac" | "com.microsoft.edgemac.beta" => (BrowserFamily::Chromium, true),
+        "org.chromium.chromium" => (BrowserFamily::Chromium, true),
         "com.brave.browser" | "com.brave.browser.beta" => (BrowserFamily::Chromium, true),
         "com.vivaldi.vivaldi" => (BrowserFamily::Chromium, true),
-        "com.operasoftware.opera" => (BrowserFamily::Chromium, true),
+        "com.operasoftware.opera" | "com.operasoftware.operagx" => (BrowserFamily::Chromium, true),
+        "ru.yandex.desktop.yandex-browser" | "org.chromium.thorium" => {
+            (BrowserFamily::Chromium, true)
+        }
         // Arc.
         "company.thebrowser.browser" => (BrowserFamily::Chromium, true),
         "org.mozilla.firefox" => (BrowserFamily::Firefox, true),
@@ -115,10 +122,18 @@ mod tests {
     fn known_browser_families() {
         for id in [
             "com.google.chrome",
+            "com.google.chrome.dev",
+            "com.google.chrome.canary",
+            "org.chromium.chromium",
             "com.microsoft.edgemac",
+            "com.microsoft.edgemac.beta",
+            "com.microsoft.edgemac.dev",
             "com.brave.browser",
             "com.vivaldi.vivaldi",
             "com.operasoftware.opera",
+            "com.operasoftware.operagx",
+            "ru.yandex.desktop.yandex-browser",
+            "org.chromium.thorium",
             "company.thebrowser.browser",
         ] {
             assert_eq!(classify(id), (BrowserFamily::Chromium, true));

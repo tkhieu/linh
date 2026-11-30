@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
-use linh_core::{Browser, BrowserFamily, BrowserProfile, InstallKind};
+use linh_core::{Browser, BrowserFamily, InstallKind};
 use winreg::enums::KEY_READ;
 use winreg::RegKey;
+
+use crate::platform::chromium_profiles::read_profiles;
 
 use super::command::parse_registry_command;
 use super::dirs::Dirs;
@@ -19,9 +20,11 @@ fn classify(name: &str) -> (BrowserFamily, bool) {
     let name = name.to_ascii_lowercase();
     if name.contains("firefox") {
         (BrowserFamily::Firefox, true)
-    } else if ["chrome", "chromium", "edge", "brave", "vivaldi", "opera"]
-        .iter()
-        .any(|s| name.contains(s))
+    } else if [
+        "chrome", "chromium", "edge", "brave", "vivaldi", "opera", "yandex", "thorium",
+    ]
+    .iter()
+    .any(|s| name.contains(s))
     {
         (BrowserFamily::Chromium, true)
     } else {
@@ -36,8 +39,18 @@ fn profile_root(id: &str, dirs: &Dirs) -> Option<PathBuf> {
     } else {
         &dirs.state_home
     };
-    let subpath = if id.contains("chrome") {
+    let subpath = if id.contains("chrome sxs") || id.contains("chrome canary") {
+        "Google/Chrome SxS/User Data"
+    } else if id.contains("chrome dev") {
+        "Google/Chrome Dev/User Data"
+    } else if id.contains("chrome beta") {
+        "Google/Chrome Beta/User Data"
+    } else if id.contains("chrome") {
         "Google/Chrome/User Data"
+    } else if id.contains("edge beta") {
+        "Microsoft/Edge Beta/User Data"
+    } else if id.contains("edge dev") {
+        "Microsoft/Edge Dev/User Data"
     } else if id.contains("edge") {
         "Microsoft/Edge/User Data"
     } else if id.contains("brave") {
@@ -46,42 +59,18 @@ fn profile_root(id: &str, dirs: &Dirs) -> Option<PathBuf> {
         "Vivaldi/User Data"
     } else if id.contains("chromium") {
         "Chromium/User Data"
+    } else if id.contains("opera gx") {
+        "Opera Software/Opera GX Stable"
     } else if id.contains("opera") {
         "Opera Software/Opera Stable"
+    } else if id.contains("yandex") {
+        "Yandex/YandexBrowser/User Data"
+    } else if id.contains("thorium") {
+        "Thorium/User Data"
     } else {
         return None;
     };
     Some(base.parent()?.join(subpath))
-}
-
-fn read_profiles(path: &Path) -> Vec<BrowserProfile> {
-    let Ok(data) = fs::read_to_string(path.join("Local State")) else {
-        return Vec::new();
-    };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&data) else {
-        return Vec::new();
-    };
-    let Some(cache) = json
-        .get("profile")
-        .and_then(|p| p.get("info_cache"))
-        .and_then(|c| c.as_object())
-    else {
-        return Vec::new();
-    };
-    let mut profiles: Vec<_> = cache
-        .iter()
-        .map(|(dir, info)| {
-            BrowserProfile::chromium(
-                dir.clone(),
-                info.get("name")
-                    .and_then(|n| n.as_str())
-                    .unwrap_or(dir)
-                    .to_string(),
-            )
-        })
-        .collect();
-    profiles.sort_by(|a, b| a.id.cmp(&b.id));
-    profiles
 }
 
 fn choose_launch_command(
@@ -141,9 +130,9 @@ fn scan_root(root: &RegKey, prefix: &str, dirs: &Dirs, results: &mut BTreeMap<St
             icon,
             desktop_file: None,
         };
-        if family == BrowserFamily::Chromium && !key.to_ascii_lowercase().contains("opera") {
+        if family == BrowserFamily::Chromium {
             if let Some(root) = profile_root(&key, dirs) {
-                browser.profiles = read_profiles(&root);
+                browser.profiles = read_profiles(&root.join("Local State"));
             }
         }
         results.insert(browser.id.clone(), browser);
@@ -164,6 +153,58 @@ pub fn detect_browsers(dirs: &Dirs) -> Vec<Browser> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn profile_roots_and_local_state_include_roaming_opera_exception() {
+        let root = std::env::temp_dir().join(format!(
+            "linh-windows-chromium-roots-{}",
+            std::process::id()
+        ));
+        let dirs = Dirs {
+            config_home: root.join("Roaming/Linh"),
+            state_home: root.join("Local/Linh"),
+        };
+        for (id, relative) in [
+            ("Google Chrome Dev", "Local/Google/Chrome Dev/User Data"),
+            ("Google Chrome Beta", "Local/Google/Chrome Beta/User Data"),
+            ("Google Chrome SxS", "Local/Google/Chrome SxS/User Data"),
+            ("Microsoft Edge Beta", "Local/Microsoft/Edge Beta/User Data"),
+            ("Microsoft Edge Dev", "Local/Microsoft/Edge Dev/User Data"),
+            ("Chromium", "Local/Chromium/User Data"),
+            ("Opera Stable", "Roaming/Opera Software/Opera Stable"),
+            ("Opera GX Stable", "Roaming/Opera Software/Opera GX Stable"),
+            ("Yandex Browser", "Local/Yandex/YandexBrowser/User Data"),
+            ("Thorium", "Local/Thorium/User Data"),
+        ] {
+            let expected = root.join(relative);
+            assert_eq!(profile_root(id, &dirs), Some(expected.clone()), "{id}");
+            fs::create_dir_all(&expected).unwrap();
+            fs::write(
+                expected.join("Local State"),
+                r#"{"profile":{"info_cache":{"Default":{"name":"Fixture"}}}}"#,
+            )
+            .unwrap();
+            assert_eq!(
+                read_profiles(&expected.join("Local State"))[0].display_name,
+                "Fixture",
+                "{id}"
+            );
+        }
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn absent_and_malformed_local_state_have_no_profiles() {
+        let root =
+            std::env::temp_dir().join(format!("linh-windows-chromium-bad-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("Local State");
+        assert!(read_profiles(&path).is_empty());
+        fs::write(&path, "not json").unwrap();
+        assert!(read_profiles(&path).is_empty());
+        fs::remove_dir_all(&root).ok();
+    }
     #[test]
     fn known_browser_families() {
         for name in [
@@ -172,6 +213,9 @@ mod tests {
             "Brave",
             "Vivaldi",
             "Opera",
+            "Opera GX",
+            "Yandex Browser",
+            "Thorium",
         ] {
             assert_eq!(classify(name), (BrowserFamily::Chromium, true));
         }

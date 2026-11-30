@@ -1,6 +1,6 @@
 name = "route-second-profile"
 browser = "opera"
-expected = "xfail"
+expected = "pass"
 landing = "Profile 1"
 
 [[profiles]]
