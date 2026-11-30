@@ -20,6 +20,12 @@ def section(source: str, start: str, end: str) -> str:
 native = section(CHROMIUM, "fn native_config_subdir(", "fn flatpak_config_subdir(")
 flatpak = section(CHROMIUM, "fn flatpak_config_subdir(", "#[cfg(test)]")
 catalog = section(FIREFOX, "fn catalog_roots(", "fn sole_install_hash(")
+chromium_path = section(CHROMIUM, "pub(super) fn local_state_path(", "fn native_config_subdir(")
+if not re.search(
+    r'dirs\.home\s*\.join\("\.config"\)\s*\.join\(subdir\)\s*\.join\("Local State"\)',
+    chromium_path,
+):
+    raise ValueError("native Chromium no longer reads home/.config; update grant mapping")
 
 required = {f"xdg-config/{p}" for p in re.findall(r'Some\("([^"]+)"\)', native)}
 required |= {

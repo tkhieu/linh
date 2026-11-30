@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - packaging/flatpak/**
+      - packaging/flatpak/check-profile-grants.py
+      - src-tauri/src/platform/linux/chromium.rs
+      - src-tauri/src/platform/linux/firefox.rs
       - Cargo.lock
       - ui/pnpm-lock.yaml
       - .github/workflows/flatpak.yml
@@ -17,6 +20,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Check browser profile grants
+        run: python3 packaging/flatpak/check-profile-grants.py
       - name: Check generated offline sources
         run: |
           ./packaging/flatpak/update-sources.sh
