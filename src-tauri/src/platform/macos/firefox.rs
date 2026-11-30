@@ -117,8 +117,8 @@ fn profile_running(path: &Path) -> bool {
         pid: 0,
     };
     // F_GETLK only queries the conflicting owner; it never takes a lock.
-    unsafe { darwin::fcntl(file.as_raw_fd(), darwin::F_GETLK, &mut lock) == 0 }
-    &&lock.kind != darwin::F_UNLCK
+    let queried = unsafe { darwin::fcntl(file.as_raw_fd(), darwin::F_GETLK, &mut lock) == 0 };
+    queried && lock.kind != darwin::F_UNLCK
 }
 
 #[cfg(test)]
