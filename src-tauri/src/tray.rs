@@ -1,4 +1,4 @@
-use linh_core::{Browser, PlatformCaps, Target};
+use linh_core::{Browser, BrowserFamily, PlatformCaps, Target};
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, Submenu};
 use tauri::{AppHandle, Wry};
 
@@ -38,12 +38,16 @@ fn primary_entries_for(browsers: &[Browser], caps: PlatformCaps) -> Vec<Entry> {
         if caps.restrict_profile_private {
             continue;
         }
-        for profile in &browser.profiles {
+        for profile in browser
+            .profiles
+            .iter()
+            .filter(|_| browser.family == BrowserFamily::Chromium)
+        {
             entries.push(Entry {
                 label: format!("{} — {}", browser.display_name, profile.display_name),
                 target: Target {
                     browser: browser.id.clone(),
-                    profile: Some(profile.dir.clone()),
+                    profile: Some(profile.id.clone()),
                     private: false,
                 },
             });
@@ -142,10 +146,10 @@ mod tests {
             install: InstallKind::Native {
                 exec: "/Applications/Google Chrome.app".to_string(),
             },
-            profiles: vec![BrowserProfile {
-                dir: "Profile 1".to_string(),
-                display_name: "Work".to_string(),
-            }],
+            profiles: vec![BrowserProfile::chromium(
+                "Profile 1".to_string(),
+                "Work".to_string(),
+            )],
             supports_private: true,
             icon: None,
             desktop_file: None,
@@ -162,6 +166,24 @@ mod tests {
                 "Google Chrome — Work",
                 "Google Chrome (Private)"
             ]
+        );
+    }
+
+    #[test]
+    fn firefox_profiles_wait_for_the_ui_phase() {
+        let mut firefox = chrome();
+        firefox.id = "firefox".into();
+        firefox.display_name = "Firefox".into();
+        firefox.family = BrowserFamily::Firefox;
+        firefox.profiles =
+            vec![BrowserProfile::firefox("/tmp/Profiles/🦊".into(), "Fox".into()).unwrap()];
+        let entries = primary_entries_for(&[firefox], unrestricted());
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Firefox", "Firefox (Private)"]
         );
     }
 

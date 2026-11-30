@@ -8,7 +8,7 @@ export const firefox: Browser = {
 export const chrome: Browser = {
   id: 'chrome', display_name: 'Google Chrome', family: 'chromium',
   install: { native: { exec: 'google-chrome %u' } },
-  profiles: [{ dir: 'Profile 1', display_name: 'Work' }], supports_private: true,
+  profiles: [{ id: 'Profile 1', kind: { kind: 'chromium_dir', value: 'Profile 1' }, display_name: 'Work' }], supports_private: true,
 }
 
 export const work: Target = { browser: 'chrome', profile: 'Profile 1', private: false }

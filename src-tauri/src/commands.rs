@@ -22,7 +22,8 @@ use crate::state::AppState;
 use crate::tray;
 use crate::updates;
 
-/// Lists the browsers detected on this system.
+/// Lists detected browsers. `BrowserProfile` in this payload exposes a
+/// stable `id` and a tagged `kind`; see its mirror in `ui/src/api.ts`.
 #[tauri::command]
 pub fn list_browsers(state: State<AppState>) -> Vec<Browser> {
     state.refresh_browsers()

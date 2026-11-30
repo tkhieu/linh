@@ -1,5 +1,7 @@
 //! Windows registry commands use CRT quoting and `%1`, not Desktop Entry `Exec` syntax.
-use linh_core::{Browser, BrowserFamily, InstallKind, LaunchCommand, Target};
+use linh_core::{
+    firefox_profile_flags, Browser, BrowserFamily, InstallKind, LaunchCommand, ProfileKind, Target,
+};
 
 use super::registry;
 
@@ -98,6 +100,15 @@ pub fn build_launch_command(
     target: &Target,
     url: &str,
 ) -> Result<LaunchCommand, String> {
+    build_launch_command_with_profile_running(browser, target, url, false)
+}
+
+pub fn build_launch_command_with_profile_running(
+    browser: &Browser,
+    target: &Target,
+    url: &str,
+    profile_running: bool,
+) -> Result<LaunchCommand, String> {
     if url.starts_with('-') {
         return Err("URL must not start with a command-line switch".into());
     }
@@ -126,26 +137,47 @@ pub fn build_launch_command(
         }
         args.push(arg);
     }
-    if let Some(profile) = &target.profile {
-        if browser.family == BrowserFamily::Chromium
-            && !browser.id.to_ascii_lowercase().contains("opera")
-        {
-            args.push(format!("--profile-directory={profile}"));
+    let profile = target
+        .profile
+        .as_deref()
+        .map(ProfileKind::from_id)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    if browser.family == BrowserFamily::Chromium {
+        match &profile {
+            Some(ProfileKind::ChromiumDir(dir))
+                if !browser.id.to_ascii_lowercase().contains("opera") =>
+            {
+                args.push(format!("--profile-directory={dir}"));
+            }
+            Some(ProfileKind::FirefoxPath(_)) => {
+                return Err("Firefox path cannot target a Chromium browser".into())
+            }
+            _ => {}
         }
     }
     if browser.family == BrowserFamily::Firefox {
         // Firefox's -osint sanitizer accepts only its registered -url or
         // -private-window form, with the URL as the final argument.
         // https://github.com/mozilla-firefox/firefox/blob/main/browser/docs/CommandLineParameters.md
-        args.push("-osint".to_string());
-        args.push(
+        if let Some(ProfileKind::FirefoxPath(path)) = profile {
+            args.extend(firefox_profile_flags(&path, profile_running, true));
             if target.private && browser.supports_private {
-                "-private-window"
-            } else {
-                "-url"
+                if let Some(url_flag) = args.last_mut() {
+                    *url_flag = "-private-window".to_string();
+                }
             }
-            .to_string(),
-        );
+        } else {
+            args.push("-osint".to_string());
+            args.push(
+                if target.private && browser.supports_private {
+                    "-private-window"
+                } else {
+                    "-url"
+                }
+                .to_string(),
+            );
+        }
     } else {
         if target.private {
             if let Some(flag) = private_flag(browser) {
@@ -313,6 +345,63 @@ mod tests {
             private.args,
             ["-osint", "-private-window", "https://example.com/"]
         );
+    }
+
+    #[test]
+    fn firefox_profile_argv_respects_running_status_and_osint() {
+        let browser = browser(
+            "Mozilla Firefox",
+            BrowserFamily::Firefox,
+            r#""C:\Program Files\Mozilla Firefox\firefox.exe" -osint -url "%1""#,
+        );
+        let target = Target {
+            browser: browser.id.clone(),
+            profile: Some(r"firefox-path:C:\Users\Zoë\Firefox Profiles\🦊".into()),
+            private: false,
+        };
+        for (running, expected) in [
+            (
+                false,
+                vec![
+                    "--profile",
+                    r"C:\Users\Zoë\Firefox Profiles\🦊",
+                    "--new-instance",
+                    "-osint",
+                    "-url",
+                    "https://example.com/",
+                ],
+            ),
+            (
+                true,
+                vec![
+                    "--profile",
+                    r"C:\Users\Zoë\Firefox Profiles\🦊",
+                    "-osint",
+                    "-url",
+                    "https://example.com/",
+                ],
+            ),
+        ] {
+            let command = build_launch_command_with_profile_running(
+                &browser,
+                &target,
+                "https://example.com/",
+                running,
+            )
+            .unwrap();
+            assert_eq!(command.args, expected);
+        }
+    }
+
+    #[test]
+    fn unknown_profile_prefix_is_unusable() {
+        let browser = browser("Google Chrome", BrowserFamily::Chromium, r"C:\chrome.exe");
+        let target = Target {
+            browser: browser.id.clone(),
+            profile: Some("unknown:/tmp/p".into()),
+            private: false,
+        };
+        assert!(build_launch_command(&browser, &target, "https://example.com/").is_err());
     }
 
     #[test]

@@ -91,13 +91,10 @@ fn read_profiles(path: &Path) -> Vec<BrowserProfile> {
                 .and_then(|n| n.as_str())
                 .unwrap_or(dir)
                 .to_string();
-            BrowserProfile {
-                dir: dir.clone(),
-                display_name,
-            }
+            BrowserProfile::chromium(dir.clone(), display_name)
         })
         .collect();
-    profiles.sort_by(|a, b| a.dir.cmp(&b.dir));
+    profiles.sort_by(|a, b| a.id.cmp(&b.id));
     profiles
 }
 
@@ -150,18 +147,12 @@ mod tests {
         };
         let browser = native_browser("google-chrome", "/usr/bin/google-chrome-stable %U");
         let mut profiles = profiles_for(&browser, &dirs);
-        profiles.sort_by(|a, b| a.dir.cmp(&b.dir));
+        profiles.sort_by(|a, b| a.id.cmp(&b.id));
         assert_eq!(
             profiles,
             vec![
-                BrowserProfile {
-                    dir: "Default".to_string(),
-                    display_name: "Person 1".to_string()
-                },
-                BrowserProfile {
-                    dir: "Profile 1".to_string(),
-                    display_name: "Work".to_string()
-                },
+                BrowserProfile::chromium("Default".to_string(), "Person 1".to_string()),
+                BrowserProfile::chromium("Profile 1".to_string(), "Work".to_string()),
             ]
         );
         fs::remove_dir_all(&root).ok();
@@ -200,10 +191,10 @@ mod tests {
         let profiles = profiles_for(&browser, &dirs);
         assert_eq!(
             profiles,
-            vec![BrowserProfile {
-                dir: "Default".to_string(),
-                display_name: "Person 1".to_string()
-            }]
+            vec![BrowserProfile::chromium(
+                "Default".to_string(),
+                "Person 1".to_string()
+            )]
         );
         fs::remove_dir_all(&root).ok();
     }

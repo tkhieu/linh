@@ -52,7 +52,7 @@ export function deriveTargets(browsers: Browser[], restrictProfilePrivate = fals
     if (!restrictProfilePrivate && browser.family === 'chromium') {
       for (const profile of browser.profiles) {
         variants.push({
-          target: { browser: browser.id, profile: profile.dir, private: false },
+          target: { browser: browser.id, profile: profile.id, private: false },
           label: `${browser.display_name} — ${profile.display_name}`,
         })
       }

@@ -32,7 +32,9 @@
 //!   `SendCommandLine`, which does forward a new instance's full argv,
 //!   including `-private-window`, to a running one over a Mach port).
 
-use linh_core::{Browser, BrowserFamily, InstallKind, LaunchCommand, Target};
+use linh_core::{
+    firefox_profile_flags, Browser, BrowserFamily, InstallKind, LaunchCommand, ProfileKind, Target,
+};
 
 use crate::updates::{current_dist, Dist};
 
@@ -68,6 +70,15 @@ pub fn build_launch_command(
     target: &Target,
     url: &str,
 ) -> Result<LaunchCommand, String> {
+    build_launch_command_with_profile_running(browser, target, url, false)
+}
+
+pub fn build_launch_command_with_profile_running(
+    browser: &Browser,
+    target: &Target,
+    url: &str,
+    profile_running: bool,
+) -> Result<LaunchCommand, String> {
     if url.starts_with('-') {
         return Err("URL must not start with a command-line switch".into());
     }
@@ -100,15 +111,34 @@ pub fn build_launch_command(
         });
     }
 
+    let profile = target
+        .profile
+        .as_deref()
+        .map(ProfileKind::from_id)
+        .transpose()
+        .map_err(|e| e.to_string())?;
     let mut app_args = Vec::new();
-    if browser.family == BrowserFamily::Chromium {
-        if let Some(profile) = &target.profile {
-            app_args.push(format!("--profile-directory={profile}"));
+    match (browser.family, profile) {
+        (BrowserFamily::Chromium, Some(ProfileKind::ChromiumDir(dir))) => {
+            app_args.push(format!("--profile-directory={dir}"));
         }
+        (BrowserFamily::Chromium, Some(ProfileKind::FirefoxPath(_))) => {
+            return Err("Firefox path cannot target a Chromium browser".into());
+        }
+        (BrowserFamily::Firefox, Some(ProfileKind::FirefoxPath(path))) => {
+            app_args.extend(firefox_profile_flags(&path, profile_running, false));
+        }
+        _ => {}
     }
     if target.private {
         if let Some(flag) = private_flag(browser) {
-            app_args.push(flag.to_string());
+            if browser.family == BrowserFamily::Firefox
+                && app_args.last().is_some_and(|arg| arg == "-url")
+            {
+                app_args.insert(app_args.len() - 1, flag.to_string());
+            } else {
+                app_args.push(flag.to_string());
+            }
         }
     }
 
@@ -211,6 +241,61 @@ mod tests {
             "flags present: -n forces a new instance so --args actually \
              reaches Chrome's own argv even when it's already running"
         );
+    }
+
+    #[test]
+    fn firefox_profile_argv_respects_running_status() {
+        let browser = browser("Firefox", BrowserFamily::Firefox, true);
+        let target = target(Some("firefox-path:/Users/Zoë/Firefox Profiles/🦊"), false);
+        for (running, expected) in [
+            (
+                false,
+                vec![
+                    "-n",
+                    "-a",
+                    "/Applications/Firefox.app",
+                    "--args",
+                    "--profile",
+                    "/Users/Zoë/Firefox Profiles/🦊",
+                    "--new-instance",
+                    "-url",
+                    "https://example.com/",
+                ],
+            ),
+            (
+                true,
+                vec![
+                    "-n",
+                    "-a",
+                    "/Applications/Firefox.app",
+                    "--args",
+                    "--profile",
+                    "/Users/Zoë/Firefox Profiles/🦊",
+                    "-url",
+                    "https://example.com/",
+                ],
+            ),
+        ] {
+            let command = build_launch_command_with_profile_running(
+                &browser,
+                &target,
+                "https://example.com/",
+                running,
+            )
+            .unwrap();
+            assert_eq!(command.args, expected);
+        }
+    }
+
+    #[test]
+    fn unknown_profile_prefix_is_unusable() {
+        let browser = browser("Google Chrome", BrowserFamily::Chromium, true);
+        assert!(build_launch_command(
+            &browser,
+            &target(Some("unknown:/tmp/p"), false),
+            "https://example.com/"
+        )
+        .is_err());
     }
 
     #[test]
