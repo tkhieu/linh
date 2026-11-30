@@ -57,8 +57,10 @@ pub fn build_launch_command(
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
+        let running = super::linux::firefox::target_profile_running(browser, target);
         let cmd =
-            linh_core::build_launch_command(browser, target, url).map_err(|e| e.to_string())?;
+            linh_core::build_launch_command_with_profile_running(browser, target, url, running)
+                .map_err(|e| e.to_string())?;
         Ok(super::linux::flatpak::wrap_for_sandbox(
             cmd,
             super::linux::flatpak::is_flatpak(),

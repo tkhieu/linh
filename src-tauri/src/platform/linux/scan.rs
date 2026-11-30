@@ -378,6 +378,32 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn firefox_family_classification_covers_supported_variants_only() {
+        for id in [
+            "firefox",
+            "firefox-developer-edition",
+            "firefox-nightly",
+            "firefox-esr",
+            "librewolf",
+            "zen",
+            "app.zen_browser.zen",
+        ] {
+            assert_eq!(
+                classify_family(id, "/usr/bin/browser %U"),
+                BrowserFamily::Firefox,
+                "{id}"
+            );
+        }
+        for id in ["waterfox", "floorp", "mullvad-browser"] {
+            assert_eq!(
+                classify_family(id, "/usr/bin/browser %U"),
+                BrowserFamily::Other,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
     fn sandbox_canonicalizes_host_binary_without_runtime_path() {
         let root =
             std::env::temp_dir().join(format!("linh-host-binary-test-{}", std::process::id()));

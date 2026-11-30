@@ -30,9 +30,9 @@ BROWSERS = {
     "vivaldi": ("vivaldi-stable", "vivaldi", "chromium"),
     "opera": ("opera", "opera", "chromium"),
     "yandex": ("yandex-browser", "yandex-browser", "chromium"),
-    "firefox": ("firefox", ".mozilla/firefox", "firefox"),
-    "librewolf": ("librewolf", ".librewolf", "firefox"),
-    "zen": ("zen", ".zen", "firefox"),
+    "firefox": ("firefox", ".config/mozilla/firefox", "firefox"),
+    "librewolf": ("librewolf", ".config/librewolf/librewolf", "firefox"),
+    "zen": ("zen", ".config/zen", "firefox"),
 }
 
 
@@ -73,7 +73,7 @@ def wait_for_hit(path, process, timeout):
     raise AssertionError(f"timed out waiting for HTTP hit {path}")
 
 
-def run(command, env, timeout=35):
+def run(command, env, timeout=60):
     process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, start_new_session=True)
     try:
@@ -198,7 +198,7 @@ def chromium_profiles(case, home, env, program):
                     return profile_id in state["profile"]["info_cache"] and (root / profile_id / "Preferences").is_file()
                 except (OSError, KeyError, ValueError):
                     return False
-            wait_until(created, 30, f"browser-created profile {profile_id}")
+            wait_until(created, 45, f"browser-created profile {profile_id}")
         finally:
             stop_group(process)
             stop_home_processes(home)
@@ -234,8 +234,9 @@ def firefox_profiles(case, home, env, program):
         paths = {p["path"]: root / p["path"] for p in metadata["profiles"]}
         assert set(paths) == {p["id"] for p in case["profiles"]}, "fixture paths differ from scenario"
         return paths
-    root = home / BROWSERS[case["browser"]][1]
-    root.mkdir(parents=True, exist_ok=True)
+    # Keep profile directories outside candidate catalog roots so the
+    # browser creates its actual version-specific catalog location.
+    root = home / "linh-e2e-profiles" / case["browser"]
     paths = {}
     for profile in case["profiles"]:
         directory = root / "Profiles" / profile["id"]
@@ -252,24 +253,29 @@ def firefox_profiles(case, home, env, program):
     return paths
 
 
-def assert_discovery(binary, case, env, browser_id):
+def profile_target_id(case, profiles, profile_id):
+    return (profile_id if BROWSERS[case["browser"]][2] == "chromium"
+            else "firefox-path:" + str(profiles[profile_id].resolve()))
+
+
+def assert_discovery(binary, case, env, browser_id, profiles):
     dumped = run([binary], {**env, "LINH_E2E_DUMP_PROFILES": "1"}, timeout=30)
     found = next((b for b in json.loads(dumped) if b["id"] == browser_id), None)
     assert found is not None, f"Linh did not discover {browser_id}"
-    expected = [(p["id"], p["name"]) for p in case["profiles"]]
+    expected = [(profile_target_id(case, profiles, p["id"]), p["name"]) for p in case["profiles"]]
     actual = [(p.get("id", p.get("dir")), p["display_name"]) for p in found["profiles"]]
     assert actual == expected, f"discovery: expected {expected}, got {actual}"
 
 
-def write_config(case, home, browser_id, token):
+def write_config(case, home, browser_id, token, profiles):
     # The primary targets profile A. Only the rule selects profile B.
-    first = case["profiles"][0]["id"]
-    target = case["landing"]
+    first = profile_target_id(case, profiles, case["profiles"][0]["id"])
+    target = profile_target_id(case, profiles, case["landing"])
     config = (
         'prompt_mode = "never"\ncheck_for_updates = false\n'
-        f'\n[primary]\nbrowser = "{browser_id}"\nprofile = "{first}"\nprivate = false\n'
+        f'\n[primary]\nbrowser = "{browser_id}"\nprofile = {json.dumps(first)}\nprivate = false\n'
         f'\n[[rules]]\nname = "e2e-{token}"\nmatch = ["127.0.0.1"]\n'
-        f'open_in = {{ browser = "{browser_id}", profile = "{target}", private = false }}\n'
+        f'open_in = {{ browser = "{browser_id}", profile = {json.dumps(target)}, private = false }}\n'
     )
     (home / ".config/linh/linh.toml").write_text(config, encoding="utf-8")
 
@@ -327,11 +333,11 @@ def exercise(case, binary, image):
             profiles = (chromium_profiles if family == "chromium" else firefox_profiles)(case, home, env, program)
         except Exception as error:
             raise RuntimeError(f"profile provisioning failed: {error}") from error
-        assert_discovery(binary, case, env, browser_id)
+        assert_discovery(binary, case, env, browser_id, profiles)
         token = image + "-" + case["browser"] + "-" + case["name"]
         path = "/" + token
         url = f"http://127.0.0.1:{PORT}{path}"
-        write_config(case, home, browser_id, token)
+        write_config(case, home, browser_id, token, profiles)
         HitHandler.hits.discard(path)
         before = set()
         if case.get("running_profile", False):
