@@ -9,6 +9,7 @@ use crate::platform::chromium_profiles::read_profiles;
 
 use super::command::parse_registry_command;
 use super::dirs::Dirs;
+use super::firefox;
 use super::registry::{classes_root, current_user, local_machine, read_string};
 
 const CLIENTS: [&str; 2] = [
@@ -16,9 +17,16 @@ const CLIENTS: [&str; 2] = [
     r"SOFTWARE\WOW6432Node\Clients\StartMenuInternet",
 ];
 
-fn classify(name: &str) -> (BrowserFamily, bool) {
+fn classify(name: &str, exe: &str) -> (BrowserFamily, bool) {
     let name = name.to_ascii_lowercase();
-    if name.contains("firefox") {
+    let exe = exe.to_ascii_lowercase();
+    let zen = firefox::is_zen_identity(&format!("{name} {exe}"));
+    if name.contains("firefox")
+        || name.contains("librewolf")
+        || zen
+        || exe.contains("librewolf.exe")
+        || exe.contains("firefox.exe")
+    {
         (BrowserFamily::Firefox, true)
     } else if [
         "chrome", "chromium", "edge", "brave", "vivaldi", "opera", "yandex", "thorium",
@@ -118,7 +126,8 @@ fn scan_root(root: &RegKey, prefix: &str, dirs: &Dirs, results: &mut BTreeMap<St
         let display_name = read_string(root, &path, "")
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| key.clone());
-        let (family, supports_private) = classify(&format!("{key} {display_name}"));
+        let identity = format!("{key} {display_name} {exe}");
+        let (family, supports_private) = classify(&format!("{key} {display_name}"), &exe);
         let icon = read_string(root, &format!(r"{path}\DefaultIcon"), "").or(Some(exe));
         let mut browser = Browser {
             id: key.to_ascii_lowercase(),
@@ -134,6 +143,8 @@ fn scan_root(root: &RegKey, prefix: &str, dirs: &Dirs, results: &mut BTreeMap<St
             if let Some(root) = profile_root(&key, dirs) {
                 browser.profiles = read_profiles(&root.join("Local State"));
             }
+        } else if family == BrowserFamily::Firefox {
+            browser.profiles = firefox::profiles_for(&identity, dirs);
         }
         results.insert(browser.id.clone(), browser);
     }
@@ -217,10 +228,28 @@ mod tests {
             "Yandex Browser",
             "Thorium",
         ] {
-            assert_eq!(classify(name), (BrowserFamily::Chromium, true));
+            assert_eq!(classify(name, ""), (BrowserFamily::Chromium, true));
         }
-        assert_eq!(classify("Mozilla Firefox"), (BrowserFamily::Firefox, true));
-        assert_eq!(classify("Some Browser"), (BrowserFamily::Other, false));
+        for name in [
+            "Mozilla Firefox",
+            "Firefox Developer Edition",
+            "Firefox Nightly",
+            "Firefox ESR",
+            "LibreWolf",
+            "Zen Browser",
+        ] {
+            assert_eq!(classify(name, ""), (BrowserFamily::Firefox, true));
+        }
+        assert_eq!(
+            classify("Browser", r"C:\Program Files\Zen Browser\zen.exe"),
+            (BrowserFamily::Firefox, true)
+        );
+        assert_eq!(classify("Waterfox", ""), (BrowserFamily::Other, false));
+        assert_eq!(
+            classify("Citizen Browser", ""),
+            (BrowserFamily::Other, false)
+        );
+        assert_eq!(classify("Some Browser", ""), (BrowserFamily::Other, false));
     }
 
     #[test]

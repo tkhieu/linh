@@ -11,6 +11,7 @@ mod chromium;
 pub mod command;
 pub mod default_browser;
 pub mod dirs;
+mod firefox;
 pub mod icons;
 mod launch_services;
 pub mod notify;

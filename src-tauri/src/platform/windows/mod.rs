@@ -6,6 +6,7 @@ pub mod browsers;
 pub mod command;
 pub mod default_browser;
 pub mod dirs;
+mod firefox;
 pub mod icons;
 pub mod notify;
 pub mod packaging;
