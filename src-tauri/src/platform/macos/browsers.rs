@@ -8,6 +8,7 @@ use linh_core::{Browser, BrowserFamily, InstallKind};
 
 use super::chromium;
 use super::dirs::Dirs;
+use super::firefox;
 use super::launch_services;
 use super::{LINH_BUNDLE_ID, LINH_BUNDLE_ID_LEGACY};
 
@@ -44,7 +45,11 @@ fn classify(bundle_id: &str) -> (BrowserFamily, bool) {
         }
         // Arc.
         "company.thebrowser.browser" => (BrowserFamily::Chromium, true),
-        "org.mozilla.firefox" => (BrowserFamily::Firefox, true),
+        "org.mozilla.firefox"
+        | "org.mozilla.firefoxdeveloperedition"
+        | "org.mozilla.nightly"
+        | "net.librewolf.librewolf"
+        | "app.zen-browser.zen" => (BrowserFamily::Firefox, true),
         _ => (BrowserFamily::Other, false),
     }
 }
@@ -99,6 +104,8 @@ pub fn detect_browsers(_dirs: &Dirs) -> Vec<Browser> {
         };
         if family == BrowserFamily::Chromium {
             browser.profiles = chromium::profiles_for(&bundle_id);
+        } else if family == BrowserFamily::Firefox {
+            browser.profiles = firefox::profiles_for(&bundle_id);
         }
         results.insert(bundle_id, browser);
     }
@@ -138,10 +145,15 @@ mod tests {
         ] {
             assert_eq!(classify(id), (BrowserFamily::Chromium, true));
         }
-        assert_eq!(
-            classify("org.mozilla.firefox"),
-            (BrowserFamily::Firefox, true)
-        );
+        for id in [
+            "org.mozilla.firefox",
+            "org.mozilla.firefoxdeveloperedition",
+            "org.mozilla.nightly",
+            "net.librewolf.librewolf",
+            "app.zen-browser.zen",
+        ] {
+            assert_eq!(classify(id), (BrowserFamily::Firefox, true), "{id}");
+        }
     }
 
     #[test]

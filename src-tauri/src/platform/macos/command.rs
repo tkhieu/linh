@@ -70,7 +70,12 @@ pub fn build_launch_command(
     target: &Target,
     url: &str,
 ) -> Result<LaunchCommand, String> {
-    build_launch_command_with_profile_running(browser, target, url, false)
+    build_launch_command_with_profile_running(
+        browser,
+        target,
+        url,
+        super::firefox::target_profile_running(browser, target),
+    )
 }
 
 pub fn build_launch_command_with_profile_running(
@@ -165,6 +170,10 @@ pub fn build_launch_command_with_profile_running(
     }
     app_args.push(url.to_string());
 
+    // Keep open -n even when the selected Firefox profile is running:
+    // open -a alone only activates the app and drops --args. With -n,
+    // Firefox receives argv and its profile-scoped remote client forwards
+    // the URL when --new-instance is omitted. See Mozilla bug 1677414.
     let mut args = vec![
         "-n".to_string(),
         "-a".to_string(),

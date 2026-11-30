@@ -100,7 +100,12 @@ pub fn build_launch_command(
     target: &Target,
     url: &str,
 ) -> Result<LaunchCommand, String> {
-    build_launch_command_with_profile_running(browser, target, url, false)
+    build_launch_command_with_profile_running(
+        browser,
+        target,
+        url,
+        super::firefox::target_profile_running(browser, target),
+    )
 }
 
 pub fn build_launch_command_with_profile_running(

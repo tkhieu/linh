@@ -110,6 +110,33 @@ pub fn read_firefox_catalog(root: &Path, install_hash: Option<&str>) -> io::Resu
     Ok(catalog)
 }
 
+/// Use an install default only when the catalog names exactly one install.
+/// The platform adapters cannot derive Firefox's CityHash64 install identity
+/// reliably from a LaunchServices bundle or a Windows registry command.
+pub fn sole_firefox_install_hash(root: &Path) -> Option<String> {
+    let mut hashes = HashSet::new();
+    for filename in ["installs.ini", "profiles.ini"] {
+        if let Ok(contents) = fs::read_to_string(root.join(filename)) {
+            for line in contents.lines() {
+                if let Some(hash) = line
+                    .trim()
+                    .strip_prefix("[Install")
+                    .and_then(|section| section.strip_suffix(']'))
+                {
+                    if !hash.is_empty() && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                        hashes.insert(hash.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    if hashes.len() == 1 {
+        hashes.into_iter().next()
+    } else {
+        None
+    }
+}
+
 fn append_profile(
     catalog: &mut FirefoxCatalog,
     seen: &mut HashSet<PathBuf>,
@@ -493,6 +520,44 @@ mod tests {
         assert_eq!(
             catalog.default_profile_id,
             Some(format!("firefox-path:{}", recent.display()))
+        );
+    }
+
+    #[test]
+    fn sole_install_hash_is_used_only_when_unambiguous() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        make_dir(root, "Profiles/work");
+        make_dir(root, "Profiles/personal");
+        write_ini(root, "[Profile0]\nName=Personal\nPath=Profiles/personal\nDefault=1\n[Profile1]\nName=Work\nPath=Profiles/work\n");
+        fs::write(
+            root.join("installs.ini"),
+            "[InstallABC123]\nDefault=Profiles/work\n",
+        )
+        .unwrap();
+        let hash = sole_firefox_install_hash(root);
+        assert_eq!(hash.as_deref(), Some("ABC123"));
+        assert_eq!(
+            read_firefox_catalog(root, hash.as_deref())
+                .unwrap()
+                .default_profile_id,
+            Some(format!(
+                "firefox-path:{}",
+                root.join("Profiles/work").display()
+            ))
+        );
+        fs::write(
+            root.join("installs.ini"),
+            "[InstallABC123]\nDefault=Profiles/work\n[InstallDEF456]\nDefault=Profiles/personal\n",
+        )
+        .unwrap();
+        assert_eq!(sole_firefox_install_hash(root), None);
+        assert_eq!(
+            read_firefox_catalog(root, None).unwrap().default_profile_id,
+            Some(format!(
+                "firefox-path:{}",
+                root.join("Profiles/personal").display()
+            ))
         );
     }
 }
