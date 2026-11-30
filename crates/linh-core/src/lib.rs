@@ -5,6 +5,7 @@
 
 pub mod browser;
 pub mod config;
+pub mod firefox;
 pub mod launch;
 pub mod matching;
 pub mod presets;
@@ -18,6 +19,7 @@ pub use config::{
     load_config, parse_config, save_config, serialize_config, AppTarget, Config, ConfigError,
     OpenIn, PromptMode, Rule, Target,
 };
+pub use firefox::{read_firefox_catalog, FirefoxCatalog, FirefoxCatalogWarning};
 pub use launch::{
     build_launch_command, build_launch_command_with_profile_running, firefox_profile_flags,
     LaunchCommand, LaunchError,
