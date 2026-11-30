@@ -32,8 +32,15 @@ if [[ $engine == podman ]]; then
   mount="$mount:Z"
   run_args+=(--userns=keep-id)
 else
-  run_args+=(--user "$(id -u):$(id -g)" -e HOME=/tmp/linh-e2e-build)
+  # GitHub's runner UID may not exist in the image's passwd database.
+  # Firefox profile remoting needs a resolvable user, so add that entry
+  # before dropping to the host UID that owns the bind-mounted worktree.
+  run_args+=(--user 0:0 -e HOME=/tmp/linh-e2e-build -e "E2E_HOST_UID=$(id -u)" -e "E2E_HOST_GID=$(id -g)")
+fi
+container_script=/work/tests/e2e/run-in-container.sh
+if [[ $engine == docker ]]; then
+  container_script=/work/tests/e2e/run-docker-as-host-user.sh
 fi
 "$engine" run --rm --init --shm-size=1g "${run_args[@]}" -v "$mount" -w /work \
   -e "E2E_IMAGE=$image" -e "E2E_FILTER=$filter" "$tag" \
-  bash /work/tests/e2e/run-in-container.sh
+  bash "$container_script"

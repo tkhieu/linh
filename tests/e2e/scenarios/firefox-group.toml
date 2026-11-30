@@ -1,6 +1,6 @@
 name = "selectable-profile-group"
 browser = "firefox"
-expected = "xfail"
+expected = "pass"
 provision = "firefox-group-fixture"
 landing = "M7DqJksF.Profile 1"
 

@@ -10,6 +10,7 @@ pub mod chromium;
 pub mod default_browser;
 pub mod desktop;
 pub mod dirs;
+pub mod firefox;
 pub mod flatpak;
 pub mod icons;
 pub mod notify;

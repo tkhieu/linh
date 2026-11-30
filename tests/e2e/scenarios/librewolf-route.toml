@@ -1,6 +1,6 @@
 name = "route-second-profile"
 browser = "librewolf"
-expected = "xfail"
+expected = "pass"
 landing = "beta"
 running_profile = false
 
