@@ -33,23 +33,53 @@ Each permission has a specific use:
 | `--filesystem=xdg-config/mimeapps.list:ro` | Read the user's default HTTP/HTTPS handler. |
 | `--filesystem=xdg-config/google-chrome-beta:ro` | Read Chrome Beta's native `Local State` browser profile list. |
 | `--filesystem=xdg-config/google-chrome:ro` | Read Chrome's native `Local State` browser profile list. |
+| `--filesystem=xdg-config/google-chrome-unstable:ro` | Read Chrome Dev's native `Local State` profile list. |
+| `--filesystem=xdg-config/google-chrome-canary:ro` | Read Chrome Canary's native `Local State` profile list. |
 | `--filesystem=xdg-config/chromium:ro` | Read Chromium's native `Local State` browser profile list. |
 | `--filesystem=xdg-config/BraveSoftware/Brave-Browser:ro` | Read Brave's native `Local State` browser profile list. |
 | `--filesystem=xdg-config/microsoft-edge:ro` | Read Edge's native `Local State` browser profile list. |
+| `--filesystem=xdg-config/microsoft-edge-beta:ro` | Read Edge Beta's native `Local State` profile list. |
+| `--filesystem=xdg-config/microsoft-edge-dev:ro` | Read Edge Dev's native `Local State` profile list. |
 | `--filesystem=xdg-config/vivaldi:ro` | Read Vivaldi's native `Local State` browser profile list. |
+| `--filesystem=xdg-config/opera:ro` | Read Opera's native `Local State` profile list. |
+| `--filesystem=xdg-config/opera-gx:ro` | Read Opera GX's native `Local State` profile list. |
+| `--filesystem=xdg-config/yandex-browser:ro` | Read Yandex Browser's native `Local State` profile list. |
+| `--filesystem=xdg-config/thorium:ro` | Read Thorium's native `Local State` profile list. |
+| `--filesystem=xdg-config/mozilla/firefox:ro` | Read native Firefox's XDG `profiles.ini` and profile-group catalog. |
+| `--filesystem=xdg-config/librewolf/librewolf:ro` | Read native LibreWolf's XDG profile catalog. |
+| `--filesystem=xdg-config/zen:ro` | Read native Zen's XDG profile catalog. |
+| `--filesystem=~/.mozilla/firefox:ro` | Read native Firefox's legacy profile catalog. |
+| `--filesystem=~/.librewolf:ro` | Read native LibreWolf's legacy profile catalog. |
+| `--filesystem=~/.zen:ro` | Read native Zen's legacy profile catalog. |
+| `--filesystem=~/snap/firefox/common/.mozilla/firefox:ro` | Read Snap Firefox's profile catalog; other-app data requiring Flathub review. |
 | `--filesystem=~/.var/app/com.google.Chrome/config/google-chrome:ro` | Read Flatpak Chrome's `Local State` browser profile list. |
 | `--filesystem=~/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser:ro` | Read Flatpak Brave's `Local State` browser profile list. |
 | `--filesystem=~/.var/app/com.microsoft.Edge/config/microsoft-edge:ro` | Read Flatpak Edge's `Local State` browser profile list. |
 | `--filesystem=~/.var/app/com.vivaldi.Vivaldi/config/vivaldi:ro` | Read Flatpak Vivaldi's `Local State` browser profile list. |
 | `--filesystem=~/.var/app/org.chromium.Chromium/config/chromium:ro` | Read Flatpak Chromium's `Local State` browser profile list. |
+| `--filesystem=~/.var/app/com.opera.Opera/config/opera:ro` | Read Flatpak Opera's `Local State` profile list; other-app data requiring Flathub review. |
+| `--filesystem=~/.var/app/com.opera.opera-gx/config/opera-gx:ro` | Read Flatpak Opera GX's `Local State` profile list; other-app data requiring Flathub review. |
+| `--filesystem=~/.var/app/org.mozilla.firefox/.mozilla/firefox:ro` | Read Flatpak Firefox's legacy profile catalog; other-app data requiring Flathub review. |
+| `--filesystem=~/.var/app/org.mozilla.firefox/config/mozilla/firefox:ro` | Read Flatpak Firefox's XDG profile catalog; other-app data requiring Flathub review. |
+| `--filesystem=~/.var/app/io.gitlab.librewolf-community/.librewolf:ro` | Read Flatpak LibreWolf's legacy profile catalog; other-app data requiring Flathub review. |
+| `--filesystem=~/.var/app/io.gitlab.librewolf-community/config/librewolf/librewolf:ro` | Read Flatpak LibreWolf's XDG profile catalog; other-app data requiring Flathub review. |
+| `--filesystem=~/.var/app/app.zen_browser.zen/.zen:ro` | Read Flatpak Zen's legacy profile catalog; other-app data requiring Flathub review. |
+| `--filesystem=~/.var/app/app.zen_browser.zen/zen:ro` | Read Flatpak Zen's alternate legacy profile catalog; other-app data requiring Flathub review. |
+| `--filesystem=~/.var/app/app.zen_browser.zen/config/zen:ro` | Read Flatpak Zen's XDG profile catalog; other-app data requiring Flathub review. |
 
-The profile grants expose each browser's configuration directory read-only
-because Chromium-family browsers keep the profile list in `Local State` there.
-They do not grant Firefox's `~/.mozilla` directory: Linh does not read Firefox
-profiles. Other applications' `~/.var/app` directories may receive close
-Flathub review, but a [published Flathub manifest](https://github.com/flathub/com.heroicgameslauncher.hgl/blob/master/com.heroicgameslauncher.hgl.yml)
-uses such a grant; these five browser grants need the profile-list justification
-in the submission. No network grant is present: this build disables Linh's
+Chromium-family browsers keep the profile list in `Local State`; Firefox-family
+browsers use `profiles.ini` and, where present, `Profile Groups` SQLite data.
+Every grant stops at the catalog root. Other applications' `~/.var/app` and
+`~/snap` directories need explicit Flathub review. A
+[published Flathub manifest](https://github.com/flathub/com.heroicgameslauncher.hgl/blob/master/com.heroicgameslauncher.hgl.yml)
+uses other-app data grants, but reviewers must assess these roots on their own
+merits. Run `python3 packaging/flatpak/check-profile-grants.py` whenever Linux
+browser roots change; it compares roots extracted from both Linux source files
+with the manifest and rejects missing, extra, or duplicate profile grants.
+Absent optional browser directories are harmless: Flatpak accepts a read-only
+filesystem permission for a path that does not exist.
+
+No network grant is present: this build disables Linh's
 updater, and URLs are opened by host browsers. Notifications use the portal
 without an extra grant.
 
