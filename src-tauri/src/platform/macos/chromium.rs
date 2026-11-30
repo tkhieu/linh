@@ -1,9 +1,9 @@
 //! Chromium profile discovery from each browser's `Local State` file
 //! under `~/Library/Application Support/<vendor>/<product>`.
 
-use std::fs;
 use std::path::PathBuf;
 
+use crate::platform::chromium_profiles::read_profiles;
 use linh_core::BrowserProfile;
 
 /// Maps a known Chromium-family bundle id (already lowercased) to its
@@ -13,12 +13,18 @@ fn vendor_subdir(bundle_id: &str) -> Option<&'static str> {
         "com.google.chrome" => Some("Google/Chrome"),
         "com.google.chrome.canary" => Some("Google/Chrome Canary"),
         "com.google.chrome.beta" => Some("Google/Chrome Beta"),
+        "com.google.chrome.dev" => Some("Google/Chrome Dev"),
+        "org.chromium.chromium" => Some("Chromium"),
         "com.microsoft.edgemac" => Some("Microsoft Edge"),
         "com.microsoft.edgemac.beta" => Some("Microsoft Edge Beta"),
+        "com.microsoft.edgemac.dev" => Some("Microsoft Edge Dev"),
         "com.brave.browser" => Some("BraveSoftware/Brave-Browser"),
         "com.brave.browser.beta" => Some("BraveSoftware/Brave-Browser-Beta"),
         "com.vivaldi.vivaldi" => Some("Vivaldi"),
         "com.operasoftware.opera" => Some("com.operasoftware.Opera"),
+        "com.operasoftware.operagx" => Some("com.operasoftware.OperaGX"),
+        "ru.yandex.desktop.yandex-browser" => Some("Yandex/YandexBrowser"),
+        "org.thorium.thorium" => Some("Thorium"),
         "company.thebrowser.browser" => Some("Arc"),
         _ => None,
     }
@@ -42,40 +48,10 @@ pub fn profiles_for(bundle_id: &str) -> Vec<BrowserProfile> {
     )
 }
 
-fn read_profiles(path: &std::path::Path) -> Vec<BrowserProfile> {
-    let Ok(data) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&data) else {
-        return Vec::new();
-    };
-    let Some(info_cache) = json
-        .get("profile")
-        .and_then(|p| p.get("info_cache"))
-        .and_then(|c| c.as_object())
-    else {
-        return Vec::new();
-    };
-
-    let mut profiles: Vec<BrowserProfile> = info_cache
-        .iter()
-        .map(|(dir, info)| {
-            BrowserProfile::chromium(
-                dir.clone(),
-                info.get("name")
-                    .and_then(|n| n.as_str())
-                    .unwrap_or(dir)
-                    .to_string(),
-            )
-        })
-        .collect();
-    profiles.sort_by(|a, b| a.id.cmp(&b.id));
-    profiles
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn known_bundle_ids_map_to_their_vendor_subdir() {
@@ -86,6 +62,40 @@ mod tests {
         );
         assert_eq!(vendor_subdir("org.mozilla.firefox"), None);
         assert_eq!(vendor_subdir("com.apple.safari"), None);
+    }
+
+    #[test]
+    fn new_bundle_ids_read_their_own_local_state() {
+        let root =
+            std::env::temp_dir().join(format!("linh-macos-chromium-roots-{}", std::process::id()));
+        for (bundle_id, subdir) in [
+            ("com.google.chrome.dev", "Google/Chrome Dev"),
+            ("org.chromium.chromium", "Chromium"),
+            ("com.microsoft.edgemac.beta", "Microsoft Edge Beta"),
+            ("com.microsoft.edgemac.dev", "Microsoft Edge Dev"),
+            ("com.operasoftware.opera", "com.operasoftware.Opera"),
+            ("com.operasoftware.operagx", "com.operasoftware.OperaGX"),
+            ("ru.yandex.desktop.yandex-browser", "Yandex/YandexBrowser"),
+            ("org.thorium.thorium", "Thorium"),
+        ] {
+            assert_eq!(vendor_subdir(bundle_id), Some(subdir));
+            let path = root
+                .join("Library/Application Support")
+                .join(subdir)
+                .join("Local State");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                &path,
+                r#"{"profile":{"info_cache":{"Default":{"name":"Fixture"}}}}"#,
+            )
+            .unwrap();
+            assert_eq!(
+                read_profiles(&path)[0].display_name,
+                "Fixture",
+                "{bundle_id}"
+            );
+        }
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]

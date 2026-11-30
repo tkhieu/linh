@@ -98,9 +98,10 @@ pub struct BrowserProfile {
 
 impl BrowserProfile {
     pub fn chromium(dir: String, display_name: String) -> Self {
+        let kind = ProfileKind::ChromiumDir(dir.clone());
         Self {
-            id: dir.clone(),
-            kind: ProfileKind::ChromiumDir(dir),
+            id: kind.id().unwrap_or(dir),
+            kind,
             display_name,
         }
     }

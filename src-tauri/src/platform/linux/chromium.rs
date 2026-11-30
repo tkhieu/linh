@@ -1,6 +1,6 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use crate::platform::chromium_profiles::read_profiles;
 use linh_core::{Browser, BrowserProfile, InstallKind};
 
 use super::dirs::Dirs;
@@ -38,7 +38,11 @@ pub(super) fn local_state_path(browser: &Browser, dirs: &Dirs) -> Option<PathBuf
 /// Maps a native Chromium-family browser to its `~/.config/<subdir>`.
 fn native_config_subdir(id: &str, exec: &str) -> Option<&'static str> {
     let haystack = format!("{} {}", id.to_lowercase(), exec.to_lowercase());
-    if haystack.contains("chrome-beta") {
+    if haystack.contains("chrome-canary") {
+        Some("google-chrome-canary")
+    } else if haystack.contains("chrome-unstable") || haystack.contains("chrome-dev") {
+        Some("google-chrome-unstable")
+    } else if haystack.contains("chrome-beta") {
         Some("google-chrome-beta")
     } else if haystack.contains("chrome") {
         Some("google-chrome")
@@ -46,10 +50,22 @@ fn native_config_subdir(id: &str, exec: &str) -> Option<&'static str> {
         Some("chromium")
     } else if haystack.contains("brave") {
         Some("BraveSoftware/Brave-Browser")
+    } else if haystack.contains("edge-beta") {
+        Some("microsoft-edge-beta")
+    } else if haystack.contains("edge-dev") {
+        Some("microsoft-edge-dev")
     } else if haystack.contains("edge") {
         Some("microsoft-edge")
     } else if haystack.contains("vivaldi") {
         Some("vivaldi")
+    } else if haystack.contains("opera-gx") {
+        Some("opera-gx")
+    } else if haystack.contains("opera") {
+        Some("opera")
+    } else if haystack.contains("yandex") {
+        Some("yandex-browser")
+    } else if haystack.contains("thorium") {
+        Some("thorium")
     } else {
         None
     }
@@ -64,44 +80,17 @@ fn flatpak_config_subdir(app_id: &str) -> Option<&'static str> {
         "com.microsoft.Edge" => Some("microsoft-edge"),
         "com.vivaldi.Vivaldi" => Some("vivaldi"),
         "org.chromium.Chromium" => Some("chromium"),
+        "com.opera.Opera" => Some("opera"),
+        "com.opera.opera-gx" => Some("opera-gx"),
         _ => None,
     }
-}
-
-fn read_profiles(path: &Path) -> Vec<BrowserProfile> {
-    let Ok(data) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&data) else {
-        return Vec::new();
-    };
-    let Some(info_cache) = json
-        .get("profile")
-        .and_then(|p| p.get("info_cache"))
-        .and_then(|c| c.as_object())
-    else {
-        return Vec::new();
-    };
-
-    let mut profiles: Vec<BrowserProfile> = info_cache
-        .iter()
-        .map(|(dir, info)| {
-            let display_name = info
-                .get("name")
-                .and_then(|n| n.as_str())
-                .unwrap_or(dir)
-                .to_string();
-            BrowserProfile::chromium(dir.clone(), display_name)
-        })
-        .collect();
-    profiles.sort_by(|a, b| a.id.cmp(&b.id));
-    profiles
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use linh_core::BrowserFamily;
+    use std::fs;
     use std::path::PathBuf;
 
     fn temp_root(tag: &str) -> PathBuf {
@@ -125,6 +114,73 @@ mod tests {
             icon: None,
             desktop_file: None,
         }
+    }
+
+    #[test]
+    fn new_native_browsers_read_their_own_local_state() {
+        let root = temp_root("new-roots");
+        let dirs = Dirs {
+            home: root.clone(),
+            config_home: root.join(".config"),
+            state_home: root.join(".local/state"),
+            application_dirs: Vec::new(),
+            in_flatpak: false,
+        };
+        for (id, exec, subdir) in [
+            (
+                "google-chrome-unstable",
+                "/usr/bin/google-chrome-unstable %U",
+                "google-chrome-unstable",
+            ),
+            (
+                "google-chrome-canary",
+                "/usr/bin/google-chrome-canary %U",
+                "google-chrome-canary",
+            ),
+            (
+                "microsoft-edge-beta",
+                "/usr/bin/microsoft-edge-beta %U",
+                "microsoft-edge-beta",
+            ),
+            (
+                "microsoft-edge-dev",
+                "/usr/bin/microsoft-edge-dev %U",
+                "microsoft-edge-dev",
+            ),
+            ("opera", "/usr/bin/opera %U", "opera"),
+            ("opera-gx", "/usr/bin/opera-gx %U", "opera-gx"),
+            (
+                "yandex-browser",
+                "/usr/bin/yandex-browser %U",
+                "yandex-browser",
+            ),
+            ("thorium-browser", "/usr/bin/thorium-browser %U", "thorium"),
+        ] {
+            let path = root.join(".config").join(subdir).join("Local State");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                &path,
+                r#"{"profile":{"info_cache":{"Default":{"name":"Fixture"}}}}"#,
+            )
+            .unwrap();
+            let browser = native_browser(id, exec);
+            assert_eq!(local_state_path(&browser, &dirs), Some(path), "{id}");
+            assert_eq!(
+                profiles_for(&browser, &dirs)[0].display_name,
+                "Fixture",
+                "{id}"
+            );
+        }
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn opera_flatpak_roots_use_their_app_ids() {
+        assert_eq!(flatpak_config_subdir("com.opera.Opera"), Some("opera"));
+        assert_eq!(
+            flatpak_config_subdir("com.opera.opera-gx"),
+            Some("opera-gx")
+        );
     }
 
     #[test]

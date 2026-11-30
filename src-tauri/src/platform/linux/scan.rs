@@ -13,7 +13,9 @@ use super::dirs::Dirs;
 use super::flatpak;
 use super::LINH_DESKTOP_ID;
 
-const CHROMIUM_KEYWORDS: [&str; 5] = ["chrome", "chromium", "brave", "edge", "vivaldi"];
+const CHROMIUM_KEYWORDS: [&str; 8] = [
+    "chrome", "chromium", "brave", "edge", "vivaldi", "opera", "yandex", "thorium",
+];
 const FIREFOX_KEYWORDS: [&str; 3] = ["firefox", "librewolf", "zen"];
 
 /// Scans the `.desktop` directories in `dirs` for installed http(s)
@@ -377,6 +379,19 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    #[test]
+    fn new_chromium_forks_are_classified_from_desktop_id_or_exec() {
+        for name in ["opera", "opera-gx", "yandex-browser", "thorium-browser"] {
+            assert_eq!(
+                classify_family(name, "/usr/bin/browser %U"),
+                BrowserFamily::Chromium
+            );
+            assert_eq!(
+                classify_family("vendor-browser", &format!("/usr/bin/{name} %U")),
+                BrowserFamily::Chromium
+            );
+        }
+    }
     #[test]
     fn sandbox_canonicalizes_host_binary_without_runtime_path() {
         let root =

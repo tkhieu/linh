@@ -1,6 +1,6 @@
 name = "route-second-profile"
 browser = "yandex"
-expected = "xfail"
+expected = "pass"
 landing = "Profile 1"
 
 [[profiles]]
