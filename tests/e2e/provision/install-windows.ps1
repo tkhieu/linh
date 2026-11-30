@@ -16,3 +16,6 @@ foreach ($package in $packages) {
   }
 }
 Write-Host 'Microsoft Edge is preinstalled on windows-latest.'
+# Package failures are reported above and checked as runtime skips by the
+# scenario runner. Do not propagate the last optional choco exit code.
+exit 0

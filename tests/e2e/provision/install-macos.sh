@@ -4,7 +4,7 @@ export PATH="$HOME/.cargo/bin:$PATH" CARGO_BUILD_JOBS=4
 
 # Every package is optional. The runner checks the installed app at runtime.
 for cask in google-chrome google-chrome@beta google-chrome@canary chromium microsoft-edge brave-browser vivaldi opera firefox librewolf zen; do
-  if brew install --cask --no-quarantine "$cask"; then
+  if brew install --cask "$cask"; then
     echo "installed: $cask"
   else
     echo "unavailable: $cask"

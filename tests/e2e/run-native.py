@@ -280,9 +280,22 @@ def exercise(case, binary, os_name):
                                        env=env, stdout=subprocess.DEVNULL, stderr=browser_stderr)
             browser_stderr.close()
             wait_until(lambda: bool(main_pids(program, profile)), 40, "running Firefox main process")
+            lock_name = ".parentlock" if os_name == "macos" else "parent.lock"
+            wait_until(lambda: (profile / lock_name).exists(), 40, "running Firefox profile lock")
+            probe_env = {**env, "LINH_E2E_PROBE_COMMAND": json.dumps(
+                {"browser": browser_id, "profile": target, "private": False})}
+            command = {}
+
+            def lock_detected():
+                nonlocal command
+                command = json.loads(process_command([binary], probe_env, 60))
+                return "--new-instance" not in command["args"]
+
+            try:
+                wait_until(lock_detected, 40, "Linh running-profile lock probe")
+            except AssertionError as error:
+                raise AssertionError(f"{error}; last command: {command}") from error
             before = main_pids(program, profile)
-            command = json.loads(process_command([binary], {**env, "LINH_E2E_PROBE_COMMAND": json.dumps(
-                {"browser": browser_id, "profile": target, "private": False})}, 60))
             assert "--new-instance" not in command["args"], f"running-profile probe used --new-instance: {command}"
             assert "--profile" in command["args"] and str(profile) in command["args"], f"probe lost profile: {command}"
             print(f"probe {case['browser']}: {json.dumps(command, ensure_ascii=False)}", file=sys.stderr, flush=True)
@@ -307,9 +320,13 @@ def exercise(case, binary, os_name):
         tail = log.read_text(errors="replace")[-600:] if log.is_file() else ""
         stderr = route_log.read_text(errors="replace")[-300:] if route_log.is_file() else ""
         browser_stderr = browser_log.read_text(errors="replace")[-300:] if browser_log.is_file() else ""
-        return "fail", f"{error}; Linh log: {tail}; Linh stderr: {stderr}; browser stderr: {browser_stderr}"
+        detail = f"{error}; Linh log: {tail}; Linh stderr: {stderr}; browser stderr: {browser_stderr}"
+        print(f"FAIL {case['browser']} / {case['name']}: {detail}", file=sys.stderr, flush=True)
+        return "fail", detail
     except Exception as error:
-        return "fail", f"harness/provisioning error: {error}"
+        detail = f"harness/provisioning error: {error}"
+        print(f"FAIL {case['browser']} / {case['name']}: {detail}", file=sys.stderr, flush=True)
+        return "fail", detail
     finally:
         kill_process(routed)
         kill_process(running)
