@@ -171,7 +171,7 @@ fn sole_install_hash(root: &Path) -> Option<String> {
     }
 }
 
-/// A profile lock is live only while its owning process still exists.
+/// Detect a running profile from its lock without trusting host PIDs in Flatpak.
 pub fn target_profile_running(browser: &Browser, target: &Target) -> bool {
     if browser.family != BrowserFamily::Firefox {
         return false;
@@ -182,25 +182,39 @@ pub fn target_profile_running(browser: &Browser, target: &Target) -> bool {
     let Ok(ProfileKind::FirefoxPath(path)) = ProfileKind::from_id(id) else {
         return false;
     };
-    profile_running(&path)
+    profile_running(&path, super::flatpak::is_flatpak())
 }
 
-fn profile_running(path: &Path) -> bool {
-    if let Ok(link) = fs::read_link(path.join("lock")) {
-        let link = link.to_string_lossy();
-        // Firefox's Linux symlink target is <ip>:+<pid>. The IP can change
-        // across network namespaces, while the PID is enough to reject a
-        // stale lock; leave the address uninterpreted.
-        if let Some((_, pid)) = link.rsplit_once(":+") {
-            if let Ok(pid) = pid.parse::<u32>() {
-                return pid > 0 && Path::new("/proc").join(pid.to_string()).exists();
+fn profile_running(path: &Path, in_flatpak: bool) -> bool {
+    if !in_flatpak {
+        // Keep the native PID check: outside Linh's PID namespace, it can
+        // distinguish a live Firefox symlink from one left after a crash.
+        if let Ok(link) = fs::read_link(path.join("lock")) {
+            let link = link.to_string_lossy();
+            // Firefox's Linux symlink target is <ip>:+<pid>. The IP can change
+            // across network namespaces, while the PID is enough to reject a
+            // stale lock; leave the address uninterpreted.
+            if let Some((_, pid)) = link.rsplit_once(":+") {
+                if let Ok(pid) = pid.parse::<u32>() {
+                    return pid > 0 && Path::new("/proc").join(pid.to_string()).exists();
+                }
             }
         }
+        return parentlock_held(path).unwrap_or(false);
     }
+
+    // Flatpak unshares the PID namespace, so the host PID in Firefox's
+    // symlink cannot be checked against this process's /proc. F_GETLK asks
+    // the kernel about the same inode even when the profile is bind-mounted.
+    // If that probe is unavailable, a symlink is safer to treat as live.
+    parentlock_held(path).unwrap_or_else(|| fs::symlink_metadata(path.join("lock")).is_ok())
+}
+
+fn parentlock_held(path: &Path) -> Option<bool> {
     // Firefox also locks .parentlock using fcntl. Mere file existence is
     // insufficient: the file remains after a crash.
     let Ok(file) = File::open(path.join(".parentlock")) else {
-        return false;
+        return None;
     };
     let mut lock = libc::flock {
         l_type: libc::F_WRLCK as i16,
@@ -210,7 +224,7 @@ fn profile_running(path: &Path) -> bool {
         l_pid: 0,
     };
     let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut lock) };
-    result == 0 && lock.l_type != libc::F_UNLCK as i16
+    (result == 0).then_some(lock.l_type != libc::F_UNLCK as i16)
 }
 
 #[cfg(test)]
@@ -443,12 +457,16 @@ mod tests {
         let temp = temp_root("lock");
         let lock = temp.join("lock");
         std::os::unix::fs::symlink(format!("127.0.0.1:+{}", std::process::id()), &lock).unwrap();
-        assert!(profile_running(&temp));
+        assert!(profile_running(&temp, false));
         fs::remove_file(&lock).unwrap();
         std::os::unix::fs::symlink("127.0.0.1:+2147483647", &lock).unwrap();
-        assert!(!profile_running(&temp));
+        assert!(!profile_running(&temp, false));
+        // The host PID is invisible in Linh's Flatpak PID namespace. When
+        // .parentlock cannot be probed, retain the symlink as evidence.
+        assert!(profile_running(&temp, true));
         fs::write(temp.join(".parentlock"), "").unwrap();
-        assert!(!profile_running(&temp));
+        assert!(!profile_running(&temp, false));
+        assert!(!profile_running(&temp, true));
         fs::remove_dir_all(temp).unwrap();
     }
 
@@ -457,7 +475,8 @@ mod tests {
         let temp = temp_root("parentlock");
         let path = temp.join(".parentlock");
         fs::write(&path, "").unwrap();
-        assert!(!profile_running(&temp));
+        assert!(!profile_running(&temp, false));
+        assert!(!profile_running(&temp, true));
         let file = File::options().read(true).write(true).open(&path).unwrap();
         let fd = file.as_raw_fd();
         let mut pipe = [0; 2];
@@ -485,7 +504,8 @@ mod tests {
         }
         let mut ready = 0_u8;
         let received = unsafe { libc::read(pipe[0], (&mut ready as *mut u8).cast(), 1) };
-        let live = profile_running(&temp);
+        let live_native = profile_running(&temp, false);
+        let live_sandbox = profile_running(&temp, true);
         unsafe {
             libc::kill(child, libc::SIGTERM);
             libc::waitpid(child, std::ptr::null_mut(), 0);
@@ -493,8 +513,10 @@ mod tests {
         }
         assert_eq!(received, 1);
         assert_eq!(ready, 1);
-        assert!(live);
-        assert!(!profile_running(&temp));
+        assert!(live_native);
+        assert!(live_sandbox);
+        assert!(!profile_running(&temp, false));
+        assert!(!profile_running(&temp, true));
         fs::remove_dir_all(temp).unwrap();
     }
 

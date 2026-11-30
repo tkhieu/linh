@@ -378,11 +378,14 @@ Regenerate and commit both offline source lists whenever `Cargo.lock` or
 git add packaging/flatpak/cargo-sources.json packaging/flatpak/node-sources.json
 ```
 
-The script pins flatpak-builder-tools. Build locally from the v0.4.5 tag with
-`flatpak run org.flatpak.Builder --user --install-deps-from=flathub --force-clean
+The script pins flatpak-builder-tools. Build locally from the v0.4.6 tag with
+`dbus-run-session -- flatpak run org.flatpak.Builder --user
+--install-deps-from=flathub --force-clean --disable-rofiles-fuse
 --repo=/tmp/linh-flatpak-repo /tmp/linh-flatpak-build
-packaging/flatpak/dev.hieutk.linh.yml`. The build commands themselves run
-offline. Run `flatpak run --command=flatpak-builder-lint org.flatpak.Builder
+packaging/flatpak/dev.hieutk.linh.yml`. The manifest fetches its pinned release
+tag, so this checks the packaging and permissions, not unreleased Rust changes.
+The build commands themselves run offline. Run
+`flatpak run --command=flatpak-builder-lint org.flatpak.Builder
 manifest packaging/flatpak/dev.hieutk.linh.yml` and the same command with
 `repo /tmp/linh-flatpak-repo` before submission.
 
@@ -413,12 +416,44 @@ Owner submission steps:
      discover the native and Flatpak desktop entries and icons Linh offers.
    - `xdg-data/icons:ro`: discover the user's installed application icons.
    - `xdg-config/mimeapps.list:ro`: identify the user's default HTTP/HTTPS handler.
-   - The six `xdg-config/<browser>:ro` grants: read each native Chromium-family
-     browser's `Local State` profile list without write access.
-   - The five `~/.var/app/<browser-id>/config/<browser>:ro` grants: read each
-     Flatpak Chromium-family browser's `Local State` profile list without write
-     access. These other-app data grants need explicit Flathub review; the
-     owner should retain or narrow them based on that review.
+   - `xdg-config/google-chrome-beta:ro`, `xdg-config/google-chrome:ro`,
+     `xdg-config/chromium:ro`, `xdg-config/BraveSoftware/Brave-Browser:ro`,
+     `xdg-config/microsoft-edge:ro`, and `xdg-config/vivaldi:ro`: read each
+     native browser's `Local State` profile list.
+   - `xdg-config/google-chrome-unstable:ro` and
+     `xdg-config/google-chrome-canary:ro`: read Chrome Dev and Canary profile
+     lists, respectively.
+   - `xdg-config/microsoft-edge-beta:ro` and
+     `xdg-config/microsoft-edge-dev:ro`: read Edge Beta and Dev profile lists,
+     respectively.
+   - `xdg-config/opera:ro`, `xdg-config/opera-gx:ro`,
+     `xdg-config/yandex-browser:ro`, and `xdg-config/thorium:ro`: read the
+     native Opera, Opera GX, Yandex, and Thorium profile lists, respectively.
+   - `xdg-config/mozilla/firefox:ro` and `~/.mozilla/firefox:ro`: read Firefox's
+     XDG and legacy profile catalogs, respectively.
+   - `xdg-config/librewolf/librewolf:ro` and `~/.librewolf:ro`: read LibreWolf's
+     XDG and legacy profile catalogs, respectively.
+   - `xdg-config/zen:ro` and `~/.zen:ro`: read Zen's XDG and legacy profile
+     catalogs, respectively.
+   - `~/snap/firefox/common/.mozilla/firefox:ro`: read Snap Firefox's profile
+     catalog. This other-app data grant needs explicit Flathub review.
+   - The existing five `~/.var/app/<browser-id>/config/<browser>:ro` grants:
+     read Chrome, Brave, Edge, Vivaldi, and Chromium `Local State` lists.
+   - `~/.var/app/com.opera.Opera/config/opera:ro` and
+     `~/.var/app/com.opera.opera-gx/config/opera-gx:ro`: read Flatpak Opera
+     and Opera GX `Local State` lists, respectively.
+   - `~/.var/app/org.mozilla.firefox/.mozilla/firefox:ro` and
+     `~/.var/app/org.mozilla.firefox/config/mozilla/firefox:ro`: read Flatpak
+     Firefox's legacy and XDG profile catalogs, respectively.
+   - `~/.var/app/io.gitlab.librewolf-community/.librewolf:ro` and
+     `~/.var/app/io.gitlab.librewolf-community/config/librewolf/librewolf:ro`:
+     read Flatpak LibreWolf's legacy and XDG profile catalogs, respectively.
+   - `~/.var/app/app.zen_browser.zen/.zen:ro`,
+     `~/.var/app/app.zen_browser.zen/zen:ro`, and
+     `~/.var/app/app.zen_browser.zen/config/zen:ro`: read Flatpak Zen's two
+     legacy catalog locations and XDG catalog, respectively. All
+     `~/.var/app` grants expose other-app data and need explicit Flathub
+     review; retain or narrow them based on that review.
 
 The Flatpak CI build and bundle remain blocking. Its manifest and repository
 lint steps temporarily use `continue-on-error: true` and emit warning summaries

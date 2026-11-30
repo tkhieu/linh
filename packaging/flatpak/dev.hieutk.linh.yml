@@ -20,15 +20,39 @@ finish-args:
   - --filesystem=xdg-config/mimeapps.list:ro
   - --filesystem=xdg-config/google-chrome-beta:ro
   - --filesystem=xdg-config/google-chrome:ro
+  - --filesystem=xdg-config/google-chrome-unstable:ro
+  - --filesystem=xdg-config/google-chrome-canary:ro
   - --filesystem=xdg-config/chromium:ro
   - --filesystem=xdg-config/BraveSoftware/Brave-Browser:ro
   - --filesystem=xdg-config/microsoft-edge:ro
+  - --filesystem=xdg-config/microsoft-edge-beta:ro
+  - --filesystem=xdg-config/microsoft-edge-dev:ro
   - --filesystem=xdg-config/vivaldi:ro
+  - --filesystem=xdg-config/opera:ro
+  - --filesystem=xdg-config/opera-gx:ro
+  - --filesystem=xdg-config/yandex-browser:ro
+  - --filesystem=xdg-config/thorium:ro
+  - --filesystem=xdg-config/mozilla/firefox:ro
+  - --filesystem=xdg-config/librewolf/librewolf:ro
+  - --filesystem=xdg-config/zen:ro
+  - --filesystem=~/.mozilla/firefox:ro
+  - --filesystem=~/.librewolf:ro
+  - --filesystem=~/.zen:ro
+  - --filesystem=~/snap/firefox/common/.mozilla/firefox:ro
   - --filesystem=~/.var/app/com.google.Chrome/config/google-chrome:ro
   - --filesystem=~/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser:ro
   - --filesystem=~/.var/app/com.microsoft.Edge/config/microsoft-edge:ro
   - --filesystem=~/.var/app/com.vivaldi.Vivaldi/config/vivaldi:ro
   - --filesystem=~/.var/app/org.chromium.Chromium/config/chromium:ro
+  - --filesystem=~/.var/app/com.opera.Opera/config/opera:ro
+  - --filesystem=~/.var/app/com.opera.opera-gx/config/opera-gx:ro
+  - --filesystem=~/.var/app/org.mozilla.firefox/.mozilla/firefox:ro
+  - --filesystem=~/.var/app/org.mozilla.firefox/config/mozilla/firefox:ro
+  - --filesystem=~/.var/app/io.gitlab.librewolf-community/.librewolf:ro
+  - --filesystem=~/.var/app/io.gitlab.librewolf-community/config/librewolf/librewolf:ro
+  - --filesystem=~/.var/app/app.zen_browser.zen/.zen:ro
+  - --filesystem=~/.var/app/app.zen_browser.zen/zen:ro
+  - --filesystem=~/.var/app/app.zen_browser.zen/config/zen:ro
 modules:
   - name: linh
     buildsystem: simple
