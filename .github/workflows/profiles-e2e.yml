@@ -21,6 +21,128 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.11.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: profiles-macos-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: profiles-macos-cargo-
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: profiles-macos-homebrew-${{ runner.os }}
+      - name: Install browsers (optional)
+        shell: bash
+        run: tests/e2e/provision/install-macos.sh
+      - name: Build debug Linh and install Python dependency
+        shell: bash
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH" CARGO_BUILD_JOBS=4
+          pnpm --dir ui install --frozen-lockfile
+          pnpm --dir ui build
+          python -m pip install psutil
+          cargo build -p linh
+      - name: Run shared scenarios
+        shell: bash
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH" CARGO_BUILD_JOBS=4
+          set -o pipefail
+          python tests/e2e/run-native.py --os macos --binary target/debug/linh | tee "$RUNNER_TEMP/linh-profiles-results.md"
+      - name: Publish result table
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/linh-profiles-results.md" ]; then
+            sed -n '/^| browser | scenario | result | detail |/,$p' "$RUNNER_TEMP/linh-profiles-results.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.11.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: profiles-windows-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: profiles-windows-cargo-
+      - uses: actions/cache@v4
+        with:
+          path: C:\ProgramData\chocolatey\cache
+          key: profiles-windows-choco-${{ runner.os }}
+      - name: Lint PowerShell provisioning syntax
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path tests/e2e/provision/install-windows.ps1), [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | Format-List | Out-String | Write-Error; exit 1 }
+      - name: Install browsers (optional)
+        shell: pwsh
+        run: tests/e2e/provision/install-windows.ps1
+      - name: Build debug Linh and install Python dependency
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+          $env:CARGO_BUILD_JOBS = '4'
+          pnpm --dir ui install --frozen-lockfile
+          pnpm --dir ui build
+          python -m pip install psutil
+          cargo build -p linh
+      - name: Run shared scenarios
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+          $env:CARGO_BUILD_JOBS = '4'
+          python tests/e2e/run-native.py --os windows --binary target/debug/linh.exe *> "$env:RUNNER_TEMP\linh-profiles-results.md"
+          $result = $LASTEXITCODE
+          Get-Content "$env:RUNNER_TEMP\linh-profiles-results.md"
+          exit $result
+      - name: Publish result table
+        if: always()
+        shell: pwsh
+        run: |
+          $file = "$env:RUNNER_TEMP\linh-profiles-results.md"
+          if (Test-Path $file) {
+            $lines = Get-Content $file
+            $header = [Array]::FindIndex($lines, [Predicate[string]] { param($line) $line -eq '| browser | scenario | result | detail |' })
+            if ($header -ge 0) { $lines[$header..($lines.Length - 1)] | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8 }
+          }
+
   linux:
     runs-on: ubuntu-latest
     strategy:

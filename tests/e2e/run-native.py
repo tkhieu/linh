@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""Run the shared real-browser profile scenarios on hosted macOS/Windows VMs."""
+
+import argparse
+import configparser
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tomllib
+
+import psutil
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from run import HitHandler, PORT, history_has, wait_until  # noqa: E402
+import http.server  # noqa: E402
+
+
+MAC = {
+    "chrome-stable": ("Google Chrome", "Google Chrome", "com.google.chrome", "Google/Chrome", "chromium"),
+    "chrome-beta": ("Google Chrome Beta", "Google Chrome Beta", "com.google.chrome.beta", "Google/Chrome Beta", "chromium"),
+    "chrome-unstable": ("Google Chrome Canary", "Google Chrome Canary", "com.google.chrome.canary", "Google/Chrome Canary", "chromium"),
+    "chromium": ("Chromium", "Chromium", "org.chromium.chromium", "Chromium", "chromium"),
+    "edge": ("Microsoft Edge", "Microsoft Edge", "com.microsoft.edgemac", "Microsoft Edge", "chromium"),
+    "brave": ("Brave Browser", "Brave Browser", "com.brave.browser", "BraveSoftware/Brave-Browser", "chromium"),
+    "vivaldi": ("Vivaldi", "Vivaldi", "com.vivaldi.vivaldi", "Vivaldi", "chromium"),
+    "opera": ("Opera", "Opera", "com.operasoftware.opera", "com.operasoftware.Opera", "chromium"),
+    "yandex": ("Yandex", "Yandex", "ru.yandex.desktop.yandex-browser", "Yandex/YandexBrowser", "chromium"),
+    "firefox": ("Firefox", "firefox", "org.mozilla.firefox", "Firefox", "firefox"),
+    "librewolf": ("LibreWolf", "librewolf", "net.librewolf.librewolf", "librewolf", "firefox"),
+    "zen": ("Zen", "zen", "app.zen-browser.zen", "zen", "firefox"),
+}
+WIN = {
+    "chrome-stable": ("Google/Chrome/Application/chrome.exe", "Google/Chrome/User Data", "chrome", "chromium"),
+    "chrome-beta": ("Google/Chrome Beta/Application/chrome.exe", "Google/Chrome Beta/User Data", "chrome beta", "chromium"),
+    "chrome-unstable": ("Google/Chrome Dev/Application/chrome.exe", "Google/Chrome Dev/User Data", "chrome dev", "chromium"),
+    "chromium": ("Chromium/Application/chrome.exe", "Chromium/User Data", "chromium", "chromium"),
+    "edge": ("Microsoft/Edge/Application/msedge.exe", "Microsoft/Edge/User Data", "edge", "chromium"),
+    "brave": ("BraveSoftware/Brave-Browser/Application/brave.exe", "BraveSoftware/Brave-Browser/User Data", "brave", "chromium"),
+    "vivaldi": ("Vivaldi/Application/vivaldi.exe", "Vivaldi/User Data", "vivaldi", "chromium"),
+    "opera": ("Opera/launcher.exe", "Opera Software/Opera Stable", "opera", "chromium"),
+    "yandex": ("Yandex/YandexBrowser/Application/browser.exe", "Yandex/YandexBrowser/User Data", "yandex", "chromium"),
+    "firefox": ("Mozilla Firefox/firefox.exe", "Mozilla/Firefox", "firefox", "firefox"),
+    "librewolf": ("LibreWolf/librewolf.exe", "librewolf", "librewolf", "firefox"),
+    "zen": ("Zen Browser/zen.exe", "zen", "zen", "firefox"),
+}
+
+
+def process_command(command, env, timeout=60):
+    result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise RuntimeError(f"{command[0]} exited {result.returncode}: {result.stderr[-800:]}")
+    return result.stdout
+
+
+def kill_process(process):
+    if process is None:
+        return
+    try:
+        parent = psutil.Process(process.pid)
+        children = parent.children(recursive=True)
+        for child in children:
+            child.terminate()
+        parent.terminate()
+        _, alive = psutil.wait_procs(children + [parent], timeout=5)
+        for child in alive:
+            child.kill()
+    except psutil.NoSuchProcess:
+        pass
+
+
+def stop_home_processes(home):
+    marker = str(home).lower()
+    for proc in psutil.process_iter(["pid", "cmdline"]):
+        if proc.pid == os.getpid():
+            continue
+        try:
+            args = proc.info["cmdline"] or []
+            associated = any(marker in arg.lower() for arg in args)
+            if not associated:
+                env = proc.environ()
+                associated = any(env.get(key, "").lower() == marker
+                                 for key in ("HOME", "USERPROFILE"))
+            if associated:
+                proc.terminate()
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            pass
+
+
+def setup(case, os_name):
+    home = Path(tempfile.mkdtemp(prefix=f"linh-e2e-{case['browser']}-")).resolve()
+    env = os.environ.copy()
+    env["HOME"] = str(home)
+    if os_name == "macos":
+        env["CFFIXED_USER_HOME"] = str(home)
+        config = home / "Library/Application Support/Linh"
+        state = home / "Library/Logs/Linh"
+        process_command(["launchctl", "setenv", "HOME", str(home)], env)
+        process_command(["launchctl", "setenv", "CFFIXED_USER_HOME", str(home)], env)
+    else:
+        env["USERPROFILE"] = str(home)
+        env["APPDATA"] = str(home / "AppData/Roaming")
+        env["LOCALAPPDATA"] = str(home / "AppData/Local")
+        config = Path(env["APPDATA"]) / "Linh"
+        state = Path(env["LOCALAPPDATA"]) / "Linh"
+    config.mkdir(parents=True)
+    state.mkdir(parents=True)
+    return home, env, config, state
+
+
+def browser_info(case, os_name, home, env):
+    key = case["browser"]
+    if os_name == "macos":
+        app_name, exe_name, browser_id, subdir, family = MAC[key]
+        app = Path("/Applications") / f"{app_name}.app"
+        if not app.is_dir():
+            return None, "application bundle unavailable"
+        info_path = app / "Contents/Info.plist"
+        with info_path.open("rb") as stream:
+            actual_id = plistlib.load(stream).get("CFBundleIdentifier", "").lower()
+        if actual_id != browser_id:
+            return None, f"unexpected bundle ID {actual_id}"
+        program = app / "Contents/MacOS" / exe_name
+        if not program.is_file():
+            return None, "browser executable unavailable"
+        root = home / "Library/Application Support" / subdir
+        return (str(program), browser_id, root, family), ""
+    exe_subdir, root_subdir, identity, family = WIN[key]
+    bases = [Path(env["LOCALAPPDATA"]), Path(os.environ.get("PROGRAMFILES", "C:/Program Files")),
+             Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)"))]
+    program = next((base / exe_subdir for base in bases if (base / exe_subdir).is_file()), None)
+    if program is None:
+        return None, "browser executable unavailable after optional install"
+    base = Path(env["APPDATA"]) if key in ("firefox", "librewolf", "zen", "opera") else Path(env["LOCALAPPDATA"])
+    root = base / root_subdir
+    return (str(program), identity, root, family), ""
+
+
+def chromium_profiles(case, program, root, env, home):
+    state_path = root / "Local State"
+
+    def headless(ident):
+        flags = [program, "--headless=new", "--disable-gpu", "--no-first-run",
+                 "--no-default-browser-check", f"--user-data-dir={root}",
+                 f"--profile-directory={ident}", "about:blank"]
+        proc = subprocess.Popen(flags, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            def created():
+                try:
+                    state = json.loads(state_path.read_text(encoding="utf-8"))
+                    return ident in state["profile"]["info_cache"] and (root / ident / "Preferences").is_file()
+                except (OSError, ValueError, KeyError):
+                    return False
+            wait_until(created, 60, f"browser-created {ident}")
+        finally:
+            kill_process(proc)
+            stop_home_processes(home)
+
+    for profile in case["profiles"]:
+        headless(profile["id"])
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    for profile in case["profiles"]:
+        entry = state["profile"]["info_cache"][profile["id"]]
+        entry["name"] = profile["name"]
+        entry["is_using_default_name"] = False
+    state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    headless(case["profiles"][0]["id"])
+    accepted = json.loads(state_path.read_text(encoding="utf-8"))["profile"]["info_cache"]
+    for profile in case["profiles"]:
+        assert accepted[profile["id"]]["name"] == profile["name"], "browser changed display name"
+    return {p["id"]: root / p["id"] for p in case["profiles"]}
+
+
+def firefox_profiles(case, program, root, env, home):
+    if case.get("provision") == "firefox-group-fixture":
+        # The fixture was created by the real Firefox selectable-profile service.
+        fixture = Path("tests/e2e/fixtures/firefox-group")
+        root.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(fixture, root, ignore=shutil.ignore_patterns("capture.json"))
+        metadata = json.loads((fixture / "capture.json").read_text(encoding="utf-8"))
+        return {p["path"]: root / p["path"] for p in metadata["profiles"]}
+    paths = {}
+    for profile in case["profiles"]:
+        directory = home / "profiles" / case["browser"] / profile["id"]
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        process_command([program, "-CreateProfile", f"{profile['name']} {directory}"], env, 90)
+        wait_until(directory.is_dir, 20, "Firefox-created profile")
+        paths[profile["id"]] = directory
+    ini = configparser.ConfigParser()
+    ini.read(root / "profiles.ini", encoding="utf-8")
+    names = {ini[s].get("Name") for s in ini.sections() if s.startswith("Profile")}
+    assert {p["name"] for p in case["profiles"]}.issubset(names), f"browser catalog names {names}"
+    return paths
+
+
+def discovered(binary, env):
+    output = process_command([binary], {**env, "LINH_E2E_DUMP_PROFILES": "1"}, 60)
+    return json.loads(output)
+
+
+def browser_id_for(case, os_name, identity, found):
+    if os_name == "macos":
+        return identity
+    candidates = [browser["id"] for browser in found if identity in browser["id"].lower()]
+    # Stable, beta and dev must not select one another.
+    if identity in ("chrome", "edge", "opera", "firefox"):
+        candidates = [ident for ident in candidates if not any(
+            suffix in ident for suffix in ("beta", "dev", "sxs", "canary", "nightly", "esr", "gx"))]
+    assert len(candidates) == 1, f"registry identity {identity}: {candidates}"
+    return candidates[0]
+
+
+def target_id(family, path, ident):
+    return ident if family == "chromium" else "firefox-path:" + str(path.resolve())
+
+
+def write_config(case, config, browser_id, token, profiles, family):
+    first = case["profiles"][0]["id"]
+    selected = case["landing"]
+    primary = target_id(family, profiles[first], first)
+    target = target_id(family, profiles[selected], selected)
+    value = (f'prompt_mode = "never"\ncheck_for_updates = false\n'
+             f'\n[primary]\nbrowser = {json.dumps(browser_id)}\nprofile = {json.dumps(primary, ensure_ascii=False)}\nprivate = false\n'
+             f'\n[[rules]]\nname = "e2e-{token}"\nmatch = ["127.0.0.1"]\n'
+             f'open_in = {{ browser = {json.dumps(browser_id)}, profile = {json.dumps(target, ensure_ascii=False)}, private = false }}\n')
+    (config / "linh.toml").write_text(value, encoding="utf-8")
+    return target
+
+
+def main_pids(program, profile_path):
+    result = set()
+    for proc in psutil.process_iter(["pid", "exe", "cmdline"]):
+        try:
+            if (proc.info["exe"] and Path(proc.info["exe"]).name.lower() == Path(program).name.lower()
+                    and str(profile_path).lower() in " ".join(proc.info["cmdline"] or []).lower()):
+                result.add(proc.pid)
+        except (psutil.AccessDenied, psutil.NoSuchProcess):
+            pass
+    return result
+
+
+def exercise(case, binary, os_name):
+    if case.get("provision") == "both-roots":
+        return "skip", "Linux-only legacy/XDG catalog precedence has no native equivalent"
+    info, unavailable = None, ""
+    home, env, config, state = setup(case, os_name)
+    routed = running = None
+    route_log = home / "linh.stderr"
+    browser_log = home / "browser.stderr"
+    try:
+        info, unavailable = browser_info(case, os_name, home, env)
+        if info is None:
+            return "skip", unavailable
+        program, identity, root, family = info
+        profiles = (chromium_profiles if family == "chromium" else firefox_profiles)(
+            case, program, root, env, home)
+        found = discovered(binary, env)
+        browser_id = browser_id_for(case, os_name, identity, found)
+        browser = next((item for item in found if item["id"] == browser_id), None)
+        assert browser is not None, f"Linh did not discover {browser_id}"
+        expected = [(target_id(family, profiles[p["id"]], p["id"]), p["name"]) for p in case["profiles"]]
+        actual = [(p["id"], p["display_name"]) for p in browser["profiles"]]
+        assert actual == expected, f"discovery: expected {expected}, got {actual}"
+        token = f"{os_name}-{case['browser']}-{case['name']}"
+        path = "/" + token
+        url = f"http://127.0.0.1:{PORT}{path}"
+        target = write_config(case, config, browser_id, token, profiles, family)
+        HitHandler.hits.discard(path)
+        before = set()
+        if case.get("running_profile"):
+            profile = profiles[case["landing"]]
+            browser_stderr = browser_log.open("wb")
+            running = subprocess.Popen([program, "--profile", str(profile), "about:blank"],
+                                       env=env, stdout=subprocess.DEVNULL, stderr=browser_stderr)
+            browser_stderr.close()
+            wait_until(lambda: bool(main_pids(program, profile)), 40, "running Firefox main process")
+            before = main_pids(program, profile)
+            command = json.loads(process_command([binary], {**env, "LINH_E2E_PROBE_COMMAND": json.dumps(
+                {"browser": browser_id, "profile": target, "private": False})}, 60))
+            assert "--new-instance" not in command["args"], f"running-profile probe used --new-instance: {command}"
+            assert "--profile" in command["args"] and str(profile) in command["args"], f"probe lost profile: {command}"
+            print(f"probe {case['browser']}: {json.dumps(command, ensure_ascii=False)}", file=sys.stderr, flush=True)
+        linh_stderr = route_log.open("wb")
+        routed = subprocess.Popen([binary, url], env=env, stdout=subprocess.DEVNULL, stderr=linh_stderr)
+        linh_stderr.close()
+        wait_until(lambda: path in HitHandler.hits, 75, f"HTTP hit {path}")
+        wait_until(lambda: history_has(profiles[case["landing"]], family, url), 35,
+                   "expected profile history")
+        if running:
+            time.sleep(2)
+            assert main_pids(program, profiles[case["landing"]]) == before, "second Firefox main process stayed up"
+            assert running.poll() is None, "target Firefox instance exited during route"
+            errors = browser_log.read_text(errors="replace") + route_log.read_text(errors="replace")
+            assert "already running" not in errors.lower(), f"Firefox already-running error: {errors[-400:]}"
+        for ident, profile in profiles.items():
+            present = history_has(profile, family, url)
+            assert present == (ident == case["landing"]), f"wrong landing in {ident}: {present}"
+        return "pass", ""
+    except AssertionError as error:
+        log = state / "linh.log"
+        tail = log.read_text(errors="replace")[-600:] if log.is_file() else ""
+        stderr = route_log.read_text(errors="replace")[-300:] if route_log.is_file() else ""
+        browser_stderr = browser_log.read_text(errors="replace")[-300:] if browser_log.is_file() else ""
+        return "fail", f"{error}; Linh log: {tail}; Linh stderr: {stderr}; browser stderr: {browser_stderr}"
+    except Exception as error:
+        return "fail", f"harness/provisioning error: {error}"
+    finally:
+        kill_process(routed)
+        kill_process(running)
+        stop_home_processes(home)
+        if os_name == "macos":
+            for key in ("HOME", "CFFIXED_USER_HOME"):
+                subprocess.run(["launchctl", "unsetenv", key], capture_output=True)
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--binary", required=True)
+    parser.add_argument("--os", required=True, choices=("macos", "windows"))
+    args = parser.parse_args()
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), HitHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    rows = []
+    try:
+        for file in sorted(Path("tests/e2e/scenarios").glob("*.toml")):
+            case = tomllib.loads(file.read_text(encoding="utf-8"))
+            print(f"Running {case['browser']} / {case['name']}", file=sys.stderr, flush=True)
+            raw, detail = exercise(case, args.binary, args.os)
+            result = "xfail" if raw == "fail" and case["expected"] == "xfail" else (
+                "xpass" if raw == "pass" and case["expected"] == "xfail" else raw)
+            rows.append((case["browser"], case["name"], result, detail.replace("\n", " ").replace("|", "/")[:250]))
+    finally:
+        server.shutdown()
+        server.server_close()
+    print("| browser | scenario | result | detail |")
+    print("|---|---|---|---|")
+    for row in rows:
+        print("| " + " | ".join(row) + " |")
+    required = next(row for row in rows if row[0] == "firefox" and row[1] == "running-second-profile")
+    raise SystemExit(1 if required[2] != "pass" or any(row[2] in ("fail", "xpass") for row in rows) else 0)
+
+
+if __name__ == "__main__":
+    main()

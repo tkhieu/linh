@@ -127,14 +127,41 @@ fn dispatch_launch(app: &AppHandle, state: &AppState, args: &[String], received_
 }
 
 fn main() {
-    // The container harness needs the same Linux discovery path as AppState,
-    // without starting a webview just to serialize its result. This branch is
-    // absent from release builds and requires an explicit test environment.
-    #[cfg(all(debug_assertions, target_os = "linux"))]
+    // The e2e harness uses the same platform discovery and launch-command
+    // paths as AppState, without starting a webview. Release builds omit it.
+    #[cfg(debug_assertions)]
     if std::env::var_os("LINH_E2E_DUMP_PROFILES").is_some() {
-        let dirs = platform::linux::dirs::Dirs::from_env();
-        let found = platform::linux::browsers::detect_browsers_and_aliases(&dirs);
-        println!("{}", serde_json::to_string(&found.browsers).unwrap());
+        let dirs = platform::current::dirs::Dirs::from_env();
+        #[cfg(target_os = "linux")]
+        let found = platform::linux::browsers::detect_browsers_and_aliases(&dirs).browsers;
+        #[cfg(not(target_os = "linux"))]
+        let found = platform::current::browsers::detect_browsers(&dirs);
+        println!("{}", serde_json::to_string(&found).unwrap());
+        return;
+    }
+
+    // Probe the actual running-profile decision on hosted desktop runners.
+    // The command contains only argv; the harness still launches a real URL
+    // separately and checks the receiving browser's history.
+    #[cfg(all(debug_assertions, any(target_os = "macos", target_os = "windows")))]
+    if let Some(raw) = std::env::var_os("LINH_E2E_PROBE_COMMAND") {
+        let target: linh_core::Target =
+            serde_json::from_str(&raw.to_string_lossy()).expect("valid e2e target");
+        let dirs = platform::current::dirs::Dirs::from_env();
+        let browser = platform::current::browsers::detect_browsers(&dirs)
+            .into_iter()
+            .find(|browser| browser.id == target.browser)
+            .expect("e2e browser discovered");
+        let command = platform::launcher::build_launch_command(
+            &browser,
+            &target,
+            "http://127.0.0.1:8765/e2e-probe",
+        )
+        .expect("e2e launch command");
+        println!(
+            "{}",
+            serde_json::json!({"program": command.program, "args": command.args})
+        );
         return;
     }
 
