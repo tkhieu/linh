@@ -70,16 +70,17 @@ fn read_profiles(path: &Path) -> Vec<BrowserProfile> {
     };
     let mut profiles: Vec<_> = cache
         .iter()
-        .map(|(dir, info)| BrowserProfile {
-            dir: dir.clone(),
-            display_name: info
-                .get("name")
-                .and_then(|n| n.as_str())
-                .unwrap_or(dir)
-                .to_string(),
+        .map(|(dir, info)| {
+            BrowserProfile::chromium(
+                dir.clone(),
+                info.get("name")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or(dir)
+                    .to_string(),
+            )
         })
         .collect();
-    profiles.sort_by(|a, b| a.dir.cmp(&b.dir));
+    profiles.sort_by(|a, b| a.id.cmp(&b.id));
     profiles
 }
 

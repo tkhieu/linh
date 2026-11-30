@@ -8,7 +8,8 @@ export type InstallKind =
   | { flatpak: { app_id: string } }
 
 export interface BrowserProfile {
-  dir: string
+  id: string
+  kind: { kind: 'chromium_dir'; value: string } | { kind: 'firefox_path'; value: string }
   display_name: string
 }
 

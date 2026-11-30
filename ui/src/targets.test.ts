@@ -13,6 +13,16 @@ describe('browser targets', () => {
     expect(new Set(targets.map(({ key }) => key)).size).toBe(targets.length)
   })
 
+  it('uses the stable id for Chromium and keeps Firefox profiles out of the picker', () => {
+    const firefoxWithProfile = {
+      ...firefox,
+      profiles: [{ id: 'firefox-path:/profiles/🦊', kind: { kind: 'firefox_path' as const, value: '/profiles/🦊' }, display_name: 'Fox' }],
+    }
+    const targets = deriveTargets([chrome, firefoxWithProfile])
+    expect(targets.find(({ label }) => label === 'Google Chrome — Work')?.target.profile).toBe('Profile 1')
+    expect(targets.filter(({ target }) => target.browser === 'firefox')).toHaveLength(2)
+  })
+
   it('filters exact targets, with an empty selection meaning all', () => {
     const targets = deriveTargets([chrome, firefox])
     expect(visibleTargets(targets, [targetKey(work)]).map(({ label }) => label)).toEqual(['Google Chrome — Work'])

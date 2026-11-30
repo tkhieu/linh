@@ -1,4 +1,6 @@
-use crate::browser::{Browser, BrowserFamily, InstallKind};
+use std::path::Path;
+
+use crate::browser::{Browser, BrowserFamily, InstallKind, ProfileKind};
 use crate::config::Target;
 
 /// A ready-to-exec program + argv, built as separate tokens so the URL is
@@ -19,6 +21,28 @@ pub enum LaunchError {
     /// unrecognized code.
     #[error("invalid Exec field code: {0}")]
     InvalidExec(String),
+    #[error("unusable profile target: {0}")]
+    InvalidProfile(String),
+}
+
+/// Firefox's profile-specific argv prefix. The URL is appended after these
+/// flags by each platform's launcher. `-osint` is retained on Windows.
+/// A private-window switch replaces `-url`, so the URL follows it directly.
+pub fn firefox_profile_flags(
+    path: &Path,
+    profile_running: bool,
+    osint: bool,
+    private_window_flag: Option<&str>,
+) -> Vec<String> {
+    let mut flags = vec!["--profile".to_string(), path.to_string_lossy().into_owned()];
+    if !profile_running {
+        flags.push("--new-instance".to_string());
+    }
+    if osint {
+        flags.push("-osint".to_string());
+    }
+    flags.push(private_window_flag.unwrap_or("-url").to_string());
+    flags
 }
 
 /// Builds the program + args to launch `browser` at `url`, honoring the
@@ -30,7 +54,16 @@ pub fn build_launch_command(
     target: &Target,
     url: &str,
 ) -> Result<LaunchCommand, LaunchError> {
-    let flags = family_flags(browser.family, target);
+    build_launch_command_with_profile_running(browser, target, url, false)
+}
+
+pub fn build_launch_command_with_profile_running(
+    browser: &Browser,
+    target: &Target,
+    url: &str,
+    profile_running: bool,
+) -> Result<LaunchCommand, LaunchError> {
+    let flags = family_flags(browser.family, target, profile_running)?;
 
     match &browser.install {
         InstallKind::Flatpak { app_id } => {
@@ -46,27 +79,50 @@ pub fn build_launch_command(
     }
 }
 
-fn family_flags(family: BrowserFamily, target: &Target) -> Vec<String> {
+fn family_flags(
+    family: BrowserFamily,
+    target: &Target,
+    profile_running: bool,
+) -> Result<Vec<String>, LaunchError> {
     let mut flags = Vec::new();
+    let profile = target
+        .profile
+        .as_deref()
+        .map(ProfileKind::from_id)
+        .transpose()
+        .map_err(|error| LaunchError::InvalidProfile(error.to_string()))?;
     match family {
         BrowserFamily::Chromium => {
-            if let Some(profile) = &target.profile {
-                flags.push(format!("--profile-directory={profile}"));
+            if let Some(ProfileKind::ChromiumDir(dir)) = profile {
+                flags.push(format!("--profile-directory={dir}"));
+            } else if profile.is_some() {
+                return Err(LaunchError::InvalidProfile(
+                    "Firefox path cannot target a Chromium browser".to_string(),
+                ));
             }
             if target.private {
                 flags.push("--incognito".to_string());
             }
         }
         BrowserFamily::Firefox => {
-            // Firefox profile selection (`-P <name>`) is out of scope for
-            // this MVP; only the private-window flag is supported.
+            if let Some(ProfileKind::FirefoxPath(path)) = profile {
+                flags.extend(firefox_profile_flags(
+                    &path,
+                    profile_running,
+                    false,
+                    target.private.then_some("--private-window"),
+                ));
+                return Ok(flags);
+            }
+            // A legacy bare profile id on Firefox was ignored before this
+            // model existed; preserve that behavior for old configurations.
             if target.private {
                 flags.push("--private-window".to_string());
             }
         }
         BrowserFamily::Other => {}
     }
-    flags
+    Ok(flags)
 }
 
 /// A token produced by [`tokenize_exec`], along with whether any part of
@@ -484,6 +540,204 @@ mod tests {
                 "https://example.com".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn firefox_profile_flags_include_instance_policy_and_url_switch() {
+        let path = Path::new("/tmp/Firefox Profiles/🦊");
+        assert_eq!(
+            firefox_profile_flags(path, false, false, None),
+            [
+                "--profile",
+                "/tmp/Firefox Profiles/🦊",
+                "--new-instance",
+                "-url"
+            ]
+        );
+        assert_eq!(
+            firefox_profile_flags(path, true, false, None),
+            ["--profile", "/tmp/Firefox Profiles/🦊", "-url"]
+        );
+        assert_eq!(
+            firefox_profile_flags(path, false, false, Some("--private-window")),
+            [
+                "--profile",
+                "/tmp/Firefox Profiles/🦊",
+                "--new-instance",
+                "--private-window"
+            ]
+        );
+    }
+
+    #[test]
+    fn firefox_profile_launches_with_and_without_running_instance() {
+        let target = Target {
+            browser: "firefox".into(),
+            profile: Some("firefox-path:/tmp/Firefox Profiles/🦊".into()),
+            private: false,
+        };
+        let url = "https://example.com/";
+        for (running, expected) in [
+            (
+                false,
+                vec![
+                    "run",
+                    "org.mozilla.firefox",
+                    "--profile",
+                    "/tmp/Firefox Profiles/🦊",
+                    "--new-instance",
+                    "-url",
+                    url,
+                ],
+            ),
+            (
+                true,
+                vec![
+                    "run",
+                    "org.mozilla.firefox",
+                    "--profile",
+                    "/tmp/Firefox Profiles/🦊",
+                    "-url",
+                    url,
+                ],
+            ),
+        ] {
+            let command = build_launch_command_with_profile_running(
+                &firefox_flatpak(),
+                &target,
+                url,
+                running,
+            )
+            .unwrap();
+            assert_eq!(command.args, expected);
+        }
+    }
+
+    #[test]
+    fn firefox_private_profile_url_follows_private_flag_for_both_running_states() {
+        let target = Target {
+            browser: "firefox".into(),
+            profile: Some("firefox-path:/tmp/Firefox Profiles/🦊".into()),
+            private: true,
+        };
+        let url = "https://example.com/";
+        for (running, expected) in [
+            (
+                false,
+                vec![
+                    "run",
+                    "org.mozilla.firefox",
+                    "--profile",
+                    "/tmp/Firefox Profiles/🦊",
+                    "--new-instance",
+                    "--private-window",
+                    url,
+                ],
+            ),
+            (
+                true,
+                vec![
+                    "run",
+                    "org.mozilla.firefox",
+                    "--profile",
+                    "/tmp/Firefox Profiles/🦊",
+                    "--private-window",
+                    url,
+                ],
+            ),
+        ] {
+            let command = build_launch_command_with_profile_running(
+                &firefox_flatpak(),
+                &target,
+                url,
+                running,
+            )
+            .unwrap();
+            assert_eq!(command.args, expected);
+        }
+    }
+
+    #[test]
+    fn native_firefox_profile_flags_precede_exec_url_field() {
+        let browser = Browser {
+            id: "firefox".into(),
+            display_name: "Firefox".into(),
+            family: BrowserFamily::Firefox,
+            install: InstallKind::Native {
+                exec: "/usr/bin/firefox %U".into(),
+            },
+            profiles: vec![],
+            supports_private: true,
+            icon: None,
+            desktop_file: None,
+        };
+        let target = Target {
+            browser: "firefox".into(),
+            profile: Some("firefox-path:/tmp/Profiles/🦊".into()),
+            private: false,
+        };
+        let command = build_launch_command(&browser, &target, "https://example.com/").unwrap();
+        assert_eq!(
+            command.args,
+            [
+                "--profile",
+                "/tmp/Profiles/🦊",
+                "--new-instance",
+                "-url",
+                "https://example.com/"
+            ]
+        );
+        let private_target = Target {
+            private: true,
+            ..target
+        };
+        for (running, expected) in [
+            (
+                false,
+                vec![
+                    "--profile",
+                    "/tmp/Profiles/🦊",
+                    "--new-instance",
+                    "--private-window",
+                    "https://example.com/",
+                ],
+            ),
+            (
+                true,
+                vec![
+                    "--profile",
+                    "/tmp/Profiles/🦊",
+                    "--private-window",
+                    "https://example.com/",
+                ],
+            ),
+        ] {
+            let command = build_launch_command_with_profile_running(
+                &browser,
+                &private_target,
+                "https://example.com/",
+                running,
+            )
+            .unwrap();
+            assert_eq!(command.args, expected);
+        }
+    }
+
+    #[test]
+    fn unknown_profile_prefix_is_an_unusable_target() {
+        let target = Target {
+            browser: "chrome".into(),
+            profile: Some("unknown:/tmp/work".into()),
+            private: false,
+        };
+        assert!(matches!(
+            build_launch_command(
+                &chromium_native("/usr/bin/chrome %U"),
+                &target,
+                "https://example.com"
+            ),
+            Err(LaunchError::InvalidProfile(_))
+        ));
     }
 
     #[test]

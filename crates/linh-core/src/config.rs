@@ -61,6 +61,7 @@ impl<'de> Deserialize<'de> for OpenIn {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Target {
     pub browser: String,
+    /// Stable profile id: a bare Chromium directory or a `firefox-path:` id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     #[serde(default)]
@@ -289,6 +290,20 @@ mod tests {
 
         let round_tripped = serialize_config(&config).expect("serialize");
         assert_eq!(parse_config(&round_tripped).expect("reparse"), config);
+    }
+
+    #[test]
+    fn old_chromium_profile_string_saves_without_migration() {
+        let old = "[primary]\nbrowser = \"chrome\"\nprofile = \"Profile 1\"\nprivate = false\n";
+        let config = parse_config(old).unwrap();
+        assert_eq!(config.primary.profile.as_deref(), Some("Profile 1"));
+        let saved = serialize_config(&config).unwrap();
+        assert!(saved.contains("profile = \"Profile 1\""));
+        assert_eq!(parse_config(&saved).unwrap(), config);
+        assert_eq!(
+            serialize_config(&parse_config(&saved).unwrap()).unwrap(),
+            saved
+        );
     }
 
     #[test]
