@@ -24,7 +24,7 @@ fn vendor_subdir(bundle_id: &str) -> Option<&'static str> {
         "com.operasoftware.opera" => Some("com.operasoftware.Opera"),
         "com.operasoftware.operagx" => Some("com.operasoftware.OperaGX"),
         "ru.yandex.desktop.yandex-browser" => Some("Yandex/YandexBrowser"),
-        "org.thorium.thorium" => Some("Thorium"),
+        "org.chromium.thorium" => Some("Thorium"),
         "company.thebrowser.browser" => Some("Arc"),
         _ => None,
     }
@@ -70,13 +70,14 @@ mod tests {
             std::env::temp_dir().join(format!("linh-macos-chromium-roots-{}", std::process::id()));
         for (bundle_id, subdir) in [
             ("com.google.chrome.dev", "Google/Chrome Dev"),
+            ("com.google.chrome.canary", "Google/Chrome Canary"),
             ("org.chromium.chromium", "Chromium"),
             ("com.microsoft.edgemac.beta", "Microsoft Edge Beta"),
             ("com.microsoft.edgemac.dev", "Microsoft Edge Dev"),
             ("com.operasoftware.opera", "com.operasoftware.Opera"),
             ("com.operasoftware.operagx", "com.operasoftware.OperaGX"),
             ("ru.yandex.desktop.yandex-browser", "Yandex/YandexBrowser"),
-            ("org.thorium.thorium", "Thorium"),
+            ("org.chromium.thorium", "Thorium"),
         ] {
             assert_eq!(vendor_subdir(bundle_id), Some(subdir));
             let path = root

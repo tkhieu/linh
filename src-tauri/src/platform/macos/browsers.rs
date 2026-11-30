@@ -39,7 +39,7 @@ fn classify(bundle_id: &str) -> (BrowserFamily, bool) {
         "com.brave.browser" | "com.brave.browser.beta" => (BrowserFamily::Chromium, true),
         "com.vivaldi.vivaldi" => (BrowserFamily::Chromium, true),
         "com.operasoftware.opera" | "com.operasoftware.operagx" => (BrowserFamily::Chromium, true),
-        "ru.yandex.desktop.yandex-browser" | "org.thorium.thorium" => {
+        "ru.yandex.desktop.yandex-browser" | "org.chromium.thorium" => {
             (BrowserFamily::Chromium, true)
         }
         // Arc.
@@ -123,6 +123,7 @@ mod tests {
         for id in [
             "com.google.chrome",
             "com.google.chrome.dev",
+            "com.google.chrome.canary",
             "org.chromium.chromium",
             "com.microsoft.edgemac",
             "com.microsoft.edgemac.beta",
@@ -132,7 +133,7 @@ mod tests {
             "com.operasoftware.opera",
             "com.operasoftware.operagx",
             "ru.yandex.desktop.yandex-browser",
-            "org.thorium.thorium",
+            "org.chromium.thorium",
             "company.thebrowser.browser",
         ] {
             assert_eq!(classify(id), (BrowserFamily::Chromium, true));
