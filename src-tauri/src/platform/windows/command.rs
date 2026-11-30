@@ -306,7 +306,11 @@ mod tests {
         let command = build_launch_command(&browser, &target, "https://example.com").unwrap();
         assert_eq!(
             command.args,
-            ["--profile-directory=Profile 1", "https://example.com"]
+            [
+                "--profile-directory=Profile 1",
+                "--single-argument",
+                "https://example.com"
+            ]
         );
     }
 
