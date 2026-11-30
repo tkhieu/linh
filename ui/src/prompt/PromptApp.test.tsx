@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { chrome, config, firefox, work } from '../test/fixtures'
+import { chrome, config, firefox, firefoxWithProfiles, foxWork, work } from '../test/fixtures'
 import { targetKey } from '../targets'
 import { PromptApp } from './PromptApp'
 
@@ -81,6 +81,16 @@ describe('PromptApp', () => {
     expect(screen.queryByText('Firefox')).not.toBeInTheDocument()
     fireEvent.keyDown(document, { key: '1' })
     await waitFor(() => expect(api.promptChoose).toHaveBeenCalledWith(work))
+  })
+
+  it('shows a Firefox profile by name and opens its private variant', async () => {
+    api.listBrowsers.mockResolvedValue([firefoxWithProfiles])
+    api.getConfig.mockResolvedValue({ ...config, shown_browsers: [targetKey({ ...foxWork, private: true })] })
+    render(<PromptApp />)
+    const choice = await screen.findByRole('button', { name: /Firefox — Fox Work \(Private\)/ })
+    expect(choice).not.toHaveTextContent('/profiles/')
+    fireEvent.click(choice)
+    await waitFor(() => expect(api.promptChoose).toHaveBeenCalledWith({ ...foxWork, private: true }))
   })
 
   it('re-syncs the pending URL and resets selection when prompt-url-changed fires', async () => {

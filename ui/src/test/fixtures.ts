@@ -5,6 +5,16 @@ export const firefox: Browser = {
   install: { native: { exec: 'firefox %u' } }, profiles: [], supports_private: true,
 }
 
+export const foxProfile: Browser['profiles'][number] = {
+  id: 'firefox-path:/profiles/Work Space/🦊',
+  kind: { kind: 'firefox_path', value: '/profiles/Work Space/🦊' },
+  display_name: 'Fox Work',
+}
+
+export const firefoxWithProfiles: Browser = { ...firefox, profiles: [foxProfile] }
+
+export const foxWork: Target = { browser: 'firefox', profile: foxProfile.id, private: false }
+
 export const chrome: Browser = {
   id: 'chrome', display_name: 'Google Chrome', family: 'chromium',
   install: { native: { exec: 'google-chrome %u' } },

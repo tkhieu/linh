@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { getConfig, getPlatformCaps, isDefaultBrowser, listBrowsers, listPresets, saveConfig, setDefaultBrowser } from '../api'
 import type { Browser, Config, OpenIn, PlatformCaps, Preset, Rule, Target } from '../api'
 import { BrowserIcon } from '../BrowserIcon'
-import { deriveTargets, isAppTarget, targetKey, visibleTargets } from '../targets'
+import { deriveTargets, isAppTarget, parseTargetKey, targetKey, unavailableTargetLabel, visibleTargets } from '../targets'
 import type { BrowserTarget } from '../targets'
 import { parseTraceUrl, resolveAppTarget, traceRoute } from '../routing'
 import type { AppAvailability, AppDecision, Trace } from '../routing'
@@ -67,7 +67,12 @@ type InstalledApps = Record<'teams' | 'zoom', AppAvailability>
 type PresetsStatus = 'loading' | 'loaded' | 'error'
 
 function targetLabel(target: Target, targets: BrowserTarget[]): string {
-  return targets.find(({ key }) => key === targetKey(target))?.label ?? targetKey(target)
+  return targets.find(({ key }) => key === targetKey(target))?.label ?? unavailableTargetLabel(target, targets)
+}
+
+function staleTargetLabel(key: string, targets: BrowserTarget[]): string {
+  const target = parseTargetKey(key)
+  return target ? unavailableTargetLabel(target, targets) : 'Unavailable target'
 }
 
 function appDecisionReasonText(app: 'teams' | 'zoom', reason: NonNullable<AppDecision['reason']>): string {
@@ -395,7 +400,7 @@ export function SettingsApp() {
   const staleShownBrowsers = config
     ? config.shown_browsers.filter((key) => !targets.some((target) => target.key === key))
     : []
-  const primaryLabel = config ? targets.find(({ key }) => key === primaryKey)?.label ?? primaryKey : ''
+  const primaryLabel = config ? targetLabel(config.primary, targets) : ''
   const visible = config ? visibleTargets(targets, config.shown_browsers) : []
   const appAvailability = (app: 'teams' | 'zoom'): AppAvailability => {
     if (presetsStatus !== 'loaded') return 'unknown'
@@ -494,10 +499,10 @@ export function SettingsApp() {
                 {staleShownBrowsers.map((key) => <li key={key}>
                   <label className="settings-row selected">
                     <span className="col-no">—</span>
-                    <span className="col-name">{`Not installed: ${key}`}</span>
+                    <span className="col-name">{staleTargetLabel(key, targets)}</span>
                     <span className="col-private">—</span>
                     <span className="col-pick">
-                      <input className="sr-only-input" type="checkbox" aria-label={`Show Not installed: ${key}`} checked onChange={() => {
+                      <input className="sr-only-input" type="checkbox" aria-label={`Show ${staleTargetLabel(key, targets)}`} checked onChange={() => {
                         updateConfig({ shown_browsers: config.shown_browsers.filter((item) => item !== key) })
                       }} />
                       <span className="check-box checked" aria-hidden="true"><CheckIcon /></span>

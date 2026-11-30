@@ -38,11 +38,12 @@ fn primary_entries_for(browsers: &[Browser], caps: PlatformCaps) -> Vec<Entry> {
         if caps.restrict_profile_private {
             continue;
         }
-        for profile in browser
-            .profiles
-            .iter()
-            .filter(|_| browser.family == BrowserFamily::Chromium)
-        {
+        for profile in browser.profiles.iter().filter(|_| {
+            matches!(
+                browser.family,
+                BrowserFamily::Chromium | BrowserFamily::Firefox
+            )
+        }) {
             entries.push(Entry {
                 label: format!("{} — {}", browser.display_name, profile.display_name),
                 target: Target {
@@ -170,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn firefox_profiles_wait_for_the_ui_phase() {
+    fn firefox_profiles_are_listed() {
         let mut firefox = chrome();
         firefox.id = "firefox".into();
         firefox.display_name = "Firefox".into();
@@ -183,7 +184,11 @@ mod tests {
                 .iter()
                 .map(|entry| entry.label.as_str())
                 .collect::<Vec<_>>(),
-            ["Firefox", "Firefox (Private)"]
+            ["Firefox", "Firefox — Fox", "Firefox (Private)"]
+        );
+        assert_eq!(
+            entries[1].target.profile.as_deref(),
+            Some("firefox-path:/tmp/Profiles/🦊")
         );
     }
 

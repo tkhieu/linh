@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chrome, config, firefox, work } from '../test/fixtures'
+import { chrome, config, firefox, firefoxWithProfiles, foxWork, work } from '../test/fixtures'
 import { targetKey } from '../targets'
 import { SettingsApp } from './SettingsApp'
 
@@ -261,12 +261,50 @@ describe('SettingsApp', () => {
     await screen.findByLabelText('Primary browser')
     openSection('Browsers')
     await screen.findByRole('heading', { name: 'Targets' })
-    const staleCheckbox = screen.getByLabelText('Show Not installed: retired-browser/Profile 9')
+    const staleCheckbox = screen.getByLabelText('Show retired-browser — Profile unavailable')
     expect(staleCheckbox).toBeChecked()
     fireEvent.click(staleCheckbox)
     fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
     await waitFor(() => expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({
       shown_browsers: [],
+    })))
+  })
+
+  it('offers Firefox profiles in Settings and saves a private profile rule', async () => {
+    api.listBrowsers.mockResolvedValue([chrome, firefoxWithProfiles])
+    render(<SettingsApp />)
+    await screen.findByLabelText('Primary browser')
+    openSection('Browsers')
+    expect(screen.getByLabelText('Show Firefox — Fox Work')).toBeInTheDocument()
+    expect(screen.getByLabelText('Show Firefox — Fox Work (Private)')).toBeInTheDocument()
+    openSection('Rules')
+    fireEvent.click(screen.getByRole('button', { name: '+ New route' }))
+    fireEvent.change(screen.getByLabelText('Rule name'), { target: { value: 'Fox links' } })
+    fireEvent.change(screen.getByLabelText('URL patterns'), { target: { value: 'example.com' } })
+    fireEvent.change(screen.getByLabelText('Open in'), { target: { value: targetKey({ ...foxWork, private: true }) } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save rule' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+    await waitFor(() => expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({
+      rules: [{ name: 'Fox links', match: ['example.com'], open_in: { ...foxWork, private: true } }],
+    })))
+  })
+
+  it('marks a missing Firefox profile rule unavailable and preserves its target when edited', async () => {
+    const missing = { ...foxWork, profile: 'firefox-path:/profiles/Gone Space/🦊' }
+    api.listBrowsers.mockResolvedValue([chrome, firefoxWithProfiles])
+    api.getConfig.mockResolvedValue({ ...config, rules: [{ name: 'Old Fox', match: ['example.com'], open_in: missing }] })
+    render(<SettingsApp />)
+    await screen.findByLabelText('Primary browser')
+    openSection('Rules')
+    expect(screen.getByText('Firefox — Profile unavailable')).toBeInTheDocument()
+    expect(screen.queryByText(/Gone Space/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Old Fox' }))
+    expect(screen.getByLabelText('Open in')).toHaveValue(targetKey(missing))
+    expect(within(screen.getByLabelText('Open in')).getByText('Current target (not detected)')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Save rule' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+    await waitFor(() => expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({
+      rules: [{ name: 'Old Fox', match: ['example.com'], open_in: missing }],
     })))
   })
 
