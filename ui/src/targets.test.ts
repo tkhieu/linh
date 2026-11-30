@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { chrome, firefox, work } from './test/fixtures'
-import { deriveTargets, parseTargetKey, targetKey, visibleTargets } from './targets'
+import { chrome, firefox, firefoxWithProfiles, foxProfile, foxWork, work } from './test/fixtures'
+import { deriveTargets, parseTargetKey, targetKey, unavailableTargetLabel, visibleTargets } from './targets'
 
 describe('browser targets', () => {
   it('derives browser, Chromium profile, and private variants in stable order', () => {
@@ -13,14 +13,32 @@ describe('browser targets', () => {
     expect(new Set(targets.map(({ key }) => key)).size).toBe(targets.length)
   })
 
-  it('uses the stable id for Chromium and keeps Firefox profiles out of the picker', () => {
-    const firefoxWithProfile = {
-      ...firefox,
-      profiles: [{ id: 'firefox-path:/profiles/🦊', kind: { kind: 'firefox_path' as const, value: '/profiles/🦊' }, display_name: 'Fox' }],
-    }
-    const targets = deriveTargets([chrome, firefoxWithProfile])
+  it('derives Firefox, LibreWolf, and Zen profile and private targets', () => {
+    const targets = deriveTargets([
+      chrome, firefoxWithProfiles,
+      { ...firefoxWithProfiles, id: 'librewolf', display_name: 'LibreWolf' },
+      { ...firefoxWithProfiles, id: 'zen', display_name: 'Zen' },
+    ])
     expect(targets.find(({ label }) => label === 'Google Chrome — Work')?.target.profile).toBe('Profile 1')
-    expect(targets.filter(({ target }) => target.browser === 'firefox')).toHaveLength(2)
+    for (const [id, name] of [['firefox', 'Firefox'], ['librewolf', 'LibreWolf'], ['zen', 'Zen']]) {
+      expect(targets.filter(({ target }) => target.browser === id).map(({ label }) => label)).toEqual([
+        name, `${name} (Private)`, `${name} — Fox Work`, `${name} — Fox Work (Private)`,
+      ])
+      expect(targets.find(({ target }) => target.browser === id && target.profile === foxProfile.id && target.private)?.key)
+        .toBe(`${id}/${foxProfile.id}#private`)
+    }
+  })
+
+  it('disambiguates duplicate names with folder hints', () => {
+    const profiles = [
+      { ...foxProfile, id: 'firefox-path:/profiles/first/alpha', kind: { kind: 'firefox_path' as const, value: '/profiles/first/alpha' }, display_name: 'Shared' },
+      { ...foxProfile, id: 'firefox-path:/profiles/second/beta', kind: { kind: 'firefox_path' as const, value: '/profiles/second/beta' }, display_name: 'Shared' },
+    ]
+    const targets = deriveTargets([{ ...firefox, profiles }])
+    expect(targets.filter(({ target }) => target.profile && !target.private).map(({ label }) => label)).toEqual([
+      'Firefox — Shared (alpha)', 'Firefox — Shared (beta)',
+    ])
+    expect(targets.map(({ label }) => label).join(' ')).not.toContain('/profiles/')
   })
 
   it('filters exact targets, with an empty selection meaning all', () => {
@@ -35,6 +53,10 @@ describe('browser targets', () => {
       [{ browser: 'firefox', private: true }, 'firefox#private'],
       [{ browser: 'google-chrome', profile: 'Profile 1', private: false }, 'google-chrome/Profile 1'],
       [{ browser: 'google-chrome', profile: 'Profile 1', private: true }, 'google-chrome/Profile 1#private'],
+      [foxWork, 'firefox/firefox-path:/profiles/Work Space/🦊'],
+      [{ ...foxWork, private: true }, 'firefox/firefox-path:/profiles/Work Space/🦊#private'],
+      [{ browser: 'firefox', profile: 'firefox-path:C:\\Users\\A B\\🦊', private: false }, 'firefox/firefox-path:C:\\Users\\A B\\🦊'],
+      [{ browser: 'firefox', profile: 'firefox-path:/profiles/#private notes/🦊', private: true }, 'firefox/firefox-path:/profiles/#private notes/🦊#private'],
     ] as const
     for (const [target, key] of cases) {
       expect(targetKey(target)).toBe(key)
@@ -54,6 +76,13 @@ describe('browser targets', () => {
     const targets = deriveTargets([chrome, firefox])
     expect(visibleTargets(targets, ['retired-browser/Profile 9', 'firefox#private']))
       .toEqual([targets[5]])
+  })
+
+  it('keeps a Firefox path key intact when filtering shown targets', () => {
+    const targets = deriveTargets([firefoxWithProfiles])
+    expect(visibleTargets(targets, [targetKey(foxWork)]).map(({ target }) => target)).toEqual([foxWork])
+    expect(unavailableTargetLabel({ ...foxWork, profile: 'firefox-path:/missing/🦊' }, targets))
+      .toBe('Firefox — Profile unavailable')
   })
 
   it('falls back to all detected targets when every shown key is stale', () => {
