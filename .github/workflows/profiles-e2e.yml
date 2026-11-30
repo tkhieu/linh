@@ -1,0 +1,58 @@
+name: Browser profiles E2E
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '19 2 * * *'
+  pull_request:
+    paths:
+      - 'crates/linh-core/src/**'
+      - 'src-tauri/src/platform/**'
+      - 'src-tauri/src/main.rs'
+      - 'tests/e2e/**'
+      - 'scripts/e2e/**'
+      - '.github/workflows/profiles-e2e.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: profiles-e2e-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [fedora-44, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk for browser image
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache /usr/local/.ghcup
+      - uses: docker/setup-buildx-action@v3
+      - name: Build cached browser image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: tests/e2e/images/${{ matrix.image }}.Containerfile
+          load: true
+          tags: linh-profiles-e2e:${{ matrix.image }}
+          cache-from: type=gha,scope=profiles-${{ matrix.image }}
+          cache-to: type=gha,mode=min,scope=profiles-${{ matrix.image }}
+      - name: Run profile scenarios
+        shell: bash
+        env:
+          E2E_CONTAINER_ENGINE: docker
+          E2E_PREBUILT_IMAGE: '1'
+        run: |
+          set -o pipefail
+          scripts/e2e/run-linux.sh ${{ matrix.image }} | tee /tmp/linh-profiles-results.md
+      - name: Publish result table
+        if: always()
+        shell: bash
+        run: |
+          if [ -f /tmp/linh-profiles-results.md ]; then
+            sed -n '/^| browser | scenario | result | detail |/,$p' /tmp/linh-profiles-results.md >> "$GITHUB_STEP_SUMMARY"
+          fi

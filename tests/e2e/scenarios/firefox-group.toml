@@ -1,0 +1,13 @@
+name = "selectable-profile-group"
+browser = "firefox"
+expected = "xfail"
+provision = "firefox-group-fixture"
+landing = "M7DqJksF.Profile 1"
+
+[[profiles]]
+id = "y58ghk0v.GroupSeed"
+name = "Café"
+
+[[profiles]]
+id = "M7DqJksF.Profile 1"
+name = "Work 🚀"

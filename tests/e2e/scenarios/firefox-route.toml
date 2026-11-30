@@ -1,0 +1,13 @@
+name = "route-second-profile"
+browser = "firefox"
+expected = "xfail"
+landing = "beta"
+running_profile = false
+
+[[profiles]]
+id = "alpha"
+name = "Café"
+
+[[profiles]]
+id = "beta"
+name = "🚀"

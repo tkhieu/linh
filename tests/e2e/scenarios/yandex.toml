@@ -1,0 +1,13 @@
+name = "route-second-profile"
+browser = "yandex"
+expected = "skip"
+landing = "Profile 1"
+reason = "Chromium catalog support arrives in phase 2"
+
+[[profiles]]
+id = "Default"
+name = "Café"
+
+[[profiles]]
+id = "Profile 1"
+name = "Work 🚀"

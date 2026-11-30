@@ -127,6 +127,17 @@ fn dispatch_launch(app: &AppHandle, state: &AppState, args: &[String], received_
 }
 
 fn main() {
+    // The container harness needs the same Linux discovery path as AppState,
+    // without starting a webview just to serialize its result. This branch is
+    // absent from release builds and requires an explicit test environment.
+    #[cfg(all(debug_assertions, target_os = "linux"))]
+    if std::env::var_os("LINH_E2E_DUMP_PROFILES").is_some() {
+        let dirs = platform::linux::dirs::Dirs::from_env();
+        let found = platform::linux::browsers::detect_browsers_and_aliases(&dirs);
+        println!("{}", serde_json::to_string(&found.browsers).unwrap());
+        return;
+    }
+
     allocator::cap_arenas();
     // Must run before the builder below builds its first window (and so
     // its first `WebContext`/`WebsiteDataManager`) — see webkit_tune's
