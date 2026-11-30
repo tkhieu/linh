@@ -114,14 +114,36 @@ def stop_group(process):
 
 def stop_home_processes(home):
     marker = b"HOME=" + os.fsencode(home) + b"\0"
+    path_marker = os.fsencode(home)
     own_pid = os.getpid()
-    for proc in Path("/proc").iterdir():
-        if not proc.name.isdigit() or int(proc.name) == own_pid:
-            continue
+
+    def pids():
+        found = []
+        for proc in Path("/proc").iterdir():
+            if not proc.name.isdigit() or int(proc.name) == own_pid:
+                continue
+            try:
+                if (marker in (proc / "environ").read_bytes()
+                        or path_marker in (proc / "cmdline").read_bytes()):
+                    found.append(int(proc.name))
+            except (OSError, ProcessLookupError):
+                pass
+        return found
+
+    for pid in pids():
         try:
-            if marker in (proc / "environ").read_bytes():
-                os.kill(int(proc.name), signal.SIGTERM)
-        except (OSError, ProcessLookupError):
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if not pids():
+            return
+        time.sleep(0.1)
+    for pid in pids():
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
             pass
 
 
@@ -179,6 +201,7 @@ def chromium_profiles(case, home, env, program):
             wait_until(created, 30, f"browser-created profile {profile_id}")
         finally:
             stop_group(process)
+            stop_home_processes(home)
 
     for profile in case["profiles"]:
         headless(profile["id"])
@@ -289,11 +312,11 @@ def firefox_main_pids(program, path):
 
 
 def exercise(case, binary, image):
+    if case.get("expected") not in ("pass", "xfail"):
+        raise ValueError("scenario expected must be pass or xfail; missing packages skip at runtime")
     program = executable(case)
     if not program:
         return "skip", "browser package unavailable"
-    if case["expected"] == "skip":
-        return "skip", case.get("reason", "scheduled for later phase")
     home, env = setup_env(case)
     routed = None
     running = None

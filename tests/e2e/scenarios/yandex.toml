@@ -1,8 +1,7 @@
 name = "route-second-profile"
 browser = "yandex"
-expected = "skip"
+expected = "xfail"
 landing = "Profile 1"
-reason = "Chromium catalog support arrives in phase 2"
 
 [[profiles]]
 id = "Default"
