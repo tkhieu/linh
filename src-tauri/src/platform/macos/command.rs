@@ -117,6 +117,7 @@ pub fn build_launch_command_with_profile_running(
         .map(ProfileKind::from_id)
         .transpose()
         .map_err(|e| e.to_string())?;
+    let firefox_profile_selected = matches!(&profile, Some(ProfileKind::FirefoxPath(_)));
     let mut app_args = Vec::new();
     match (browser.family, profile) {
         (BrowserFamily::Chromium, Some(ProfileKind::ChromiumDir(dir))) => {
@@ -126,17 +127,23 @@ pub fn build_launch_command_with_profile_running(
             return Err("Firefox path cannot target a Chromium browser".into());
         }
         (BrowserFamily::Firefox, Some(ProfileKind::FirefoxPath(path))) => {
-            app_args.extend(firefox_profile_flags(&path, profile_running, false));
+            let private_window_flag = if target.private {
+                private_flag(browser)
+            } else {
+                None
+            };
+            app_args.extend(firefox_profile_flags(
+                &path,
+                profile_running,
+                false,
+                private_window_flag,
+            ));
         }
         _ => {}
     }
     if target.private {
         if let Some(flag) = private_flag(browser) {
-            if browser.family == BrowserFamily::Firefox
-                && app_args.last().is_some_and(|arg| arg == "-url")
-            {
-                app_args.insert(app_args.len() - 1, flag.to_string());
-            } else {
+            if !(browser.family == BrowserFamily::Firefox && firefox_profile_selected) {
                 app_args.push(flag.to_string());
             }
         }
@@ -272,6 +279,50 @@ mod tests {
                     "--profile",
                     "/Users/Zoë/Firefox Profiles/🦊",
                     "-url",
+                    "https://example.com/",
+                ],
+            ),
+        ] {
+            let command = build_launch_command_with_profile_running(
+                &browser,
+                &target,
+                "https://example.com/",
+                running,
+            )
+            .unwrap();
+            assert_eq!(command.args, expected);
+        }
+    }
+
+    #[test]
+    fn firefox_private_profile_url_follows_private_flag_for_both_running_states() {
+        let browser = browser("Firefox", BrowserFamily::Firefox, true);
+        let target = target(Some("firefox-path:/Users/Zoë/Firefox Profiles/🦊"), true);
+        for (running, expected) in [
+            (
+                false,
+                vec![
+                    "-n",
+                    "-a",
+                    "/Applications/Firefox.app",
+                    "--args",
+                    "--profile",
+                    "/Users/Zoë/Firefox Profiles/🦊",
+                    "--new-instance",
+                    "-private-window",
+                    "https://example.com/",
+                ],
+            ),
+            (
+                true,
+                vec![
+                    "-n",
+                    "-a",
+                    "/Applications/Firefox.app",
+                    "--args",
+                    "--profile",
+                    "/Users/Zoë/Firefox Profiles/🦊",
+                    "-private-window",
                     "https://example.com/",
                 ],
             ),

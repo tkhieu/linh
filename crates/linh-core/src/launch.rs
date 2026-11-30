@@ -27,7 +27,13 @@ pub enum LaunchError {
 
 /// Firefox's profile-specific argv prefix. The URL is appended after these
 /// flags by each platform's launcher. `-osint` is retained on Windows.
-pub fn firefox_profile_flags(path: &Path, profile_running: bool, osint: bool) -> Vec<String> {
+/// A private-window switch replaces `-url`, so the URL follows it directly.
+pub fn firefox_profile_flags(
+    path: &Path,
+    profile_running: bool,
+    osint: bool,
+    private_window_flag: Option<&str>,
+) -> Vec<String> {
     let mut flags = vec!["--profile".to_string(), path.to_string_lossy().into_owned()];
     if !profile_running {
         flags.push("--new-instance".to_string());
@@ -35,7 +41,7 @@ pub fn firefox_profile_flags(path: &Path, profile_running: bool, osint: bool) ->
     if osint {
         flags.push("-osint".to_string());
     }
-    flags.push("-url".to_string());
+    flags.push(private_window_flag.unwrap_or("-url").to_string());
     flags
 }
 
@@ -100,10 +106,12 @@ fn family_flags(
         }
         BrowserFamily::Firefox => {
             if let Some(ProfileKind::FirefoxPath(path)) = profile {
-                flags.extend(firefox_profile_flags(&path, profile_running, false));
-                if target.private {
-                    flags.insert(flags.len() - 1, "--private-window".to_string());
-                }
+                flags.extend(firefox_profile_flags(
+                    &path,
+                    profile_running,
+                    false,
+                    target.private.then_some("--private-window"),
+                ));
                 return Ok(flags);
             }
             // A legacy bare profile id on Firefox was ignored before this
@@ -538,7 +546,7 @@ mod tests {
     fn firefox_profile_flags_include_instance_policy_and_url_switch() {
         let path = Path::new("/tmp/Firefox Profiles/🦊");
         assert_eq!(
-            firefox_profile_flags(path, false, false),
+            firefox_profile_flags(path, false, false, None),
             [
                 "--profile",
                 "/tmp/Firefox Profiles/🦊",
@@ -547,8 +555,17 @@ mod tests {
             ]
         );
         assert_eq!(
-            firefox_profile_flags(path, true, false),
+            firefox_profile_flags(path, true, false, None),
             ["--profile", "/tmp/Firefox Profiles/🦊", "-url"]
+        );
+        assert_eq!(
+            firefox_profile_flags(path, false, false, Some("--private-window")),
+            [
+                "--profile",
+                "/tmp/Firefox Profiles/🦊",
+                "--new-instance",
+                "--private-window"
+            ]
         );
     }
 
@@ -597,6 +614,50 @@ mod tests {
     }
 
     #[test]
+    fn firefox_private_profile_url_follows_private_flag_for_both_running_states() {
+        let target = Target {
+            browser: "firefox".into(),
+            profile: Some("firefox-path:/tmp/Firefox Profiles/🦊".into()),
+            private: true,
+        };
+        let url = "https://example.com/";
+        for (running, expected) in [
+            (
+                false,
+                vec![
+                    "run",
+                    "org.mozilla.firefox",
+                    "--profile",
+                    "/tmp/Firefox Profiles/🦊",
+                    "--new-instance",
+                    "--private-window",
+                    url,
+                ],
+            ),
+            (
+                true,
+                vec![
+                    "run",
+                    "org.mozilla.firefox",
+                    "--profile",
+                    "/tmp/Firefox Profiles/🦊",
+                    "--private-window",
+                    url,
+                ],
+            ),
+        ] {
+            let command = build_launch_command_with_profile_running(
+                &firefox_flatpak(),
+                &target,
+                url,
+                running,
+            )
+            .unwrap();
+            assert_eq!(command.args, expected);
+        }
+    }
+
+    #[test]
     fn native_firefox_profile_flags_precede_exec_url_field() {
         let browser = Browser {
             id: "firefox".into(),
@@ -626,6 +687,40 @@ mod tests {
                 "https://example.com/"
             ]
         );
+        let private_target = Target {
+            private: true,
+            ..target
+        };
+        for (running, expected) in [
+            (
+                false,
+                vec![
+                    "--profile",
+                    "/tmp/Profiles/🦊",
+                    "--new-instance",
+                    "--private-window",
+                    "https://example.com/",
+                ],
+            ),
+            (
+                true,
+                vec![
+                    "--profile",
+                    "/tmp/Profiles/🦊",
+                    "--private-window",
+                    "https://example.com/",
+                ],
+            ),
+        ] {
+            let command = build_launch_command_with_profile_running(
+                &browser,
+                &private_target,
+                "https://example.com/",
+                running,
+            )
+            .unwrap();
+            assert_eq!(command.args, expected);
+        }
     }
 
     #[test]

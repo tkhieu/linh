@@ -161,12 +161,12 @@ pub fn build_launch_command_with_profile_running(
         // -private-window form, with the URL as the final argument.
         // https://github.com/mozilla-firefox/firefox/blob/main/browser/docs/CommandLineParameters.md
         if let Some(ProfileKind::FirefoxPath(path)) = profile {
-            args.extend(firefox_profile_flags(&path, profile_running, true));
-            if target.private && browser.supports_private {
-                if let Some(url_flag) = args.last_mut() {
-                    *url_flag = "-private-window".to_string();
-                }
-            }
+            args.extend(firefox_profile_flags(
+                &path,
+                profile_running,
+                true,
+                (target.private && browser.supports_private).then_some("-private-window"),
+            ));
         } else {
             args.push("-osint".to_string());
             args.push(
@@ -378,6 +378,52 @@ mod tests {
                     r"C:\Users\Zoë\Firefox Profiles\🦊",
                     "-osint",
                     "-url",
+                    "https://example.com/",
+                ],
+            ),
+        ] {
+            let command = build_launch_command_with_profile_running(
+                &browser,
+                &target,
+                "https://example.com/",
+                running,
+            )
+            .unwrap();
+            assert_eq!(command.args, expected);
+        }
+    }
+
+    #[test]
+    fn firefox_private_profile_url_follows_private_flag_for_both_running_states() {
+        let browser = browser(
+            "Mozilla Firefox",
+            BrowserFamily::Firefox,
+            r#""C:\Program Files\Mozilla Firefox\firefox.exe" -osint -url "%1""#,
+        );
+        let target = Target {
+            browser: browser.id.clone(),
+            profile: Some(r"firefox-path:C:\Users\Zoë\Firefox Profiles\🦊".into()),
+            private: true,
+        };
+        for (running, expected) in [
+            (
+                false,
+                vec![
+                    "--profile",
+                    r"C:\Users\Zoë\Firefox Profiles\🦊",
+                    "--new-instance",
+                    "-osint",
+                    "-private-window",
+                    "https://example.com/",
+                ],
+            ),
+            (
+                true,
+                vec![
+                    "--profile",
+                    r"C:\Users\Zoë\Firefox Profiles\🦊",
+                    "-osint",
+                    "-private-window",
                     "https://example.com/",
                 ],
             ),
