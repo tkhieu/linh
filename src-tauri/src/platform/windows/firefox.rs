@@ -11,15 +11,20 @@ use linh_core::{
 
 use super::dirs::Dirs;
 
+pub(crate) fn is_zen_identity(identity: &str) -> bool {
+    let identity = identity.to_ascii_lowercase();
+    identity.contains("zenbrowser")
+        || identity
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .any(|token| token == "zen")
+}
+
 fn catalog_root(identity: &str, dirs: &Dirs) -> Option<PathBuf> {
     let roaming = dirs.config_home.parent()?;
     let identity = identity.to_ascii_lowercase();
     let subdir = if identity.contains("librewolf") {
         "librewolf"
-    } else if identity.contains("zen browser")
-        || identity.contains("zenbrowser")
-        || identity.contains("zen.exe")
-    {
+    } else if is_zen_identity(&identity) {
         "zen"
     } else if identity.contains("firefox") {
         "Mozilla/Firefox"
@@ -104,6 +109,7 @@ mod tests {
             assert_eq!(profiles_for(id, &dirs)[0].display_name, "Work");
         }
         assert_eq!(catalog_root("Waterfox", &dirs), None);
+        assert_eq!(catalog_root("Citizen Browser", &dirs), None);
         fs::remove_dir_all(root).unwrap();
     }
 

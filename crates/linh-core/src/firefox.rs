@@ -527,8 +527,8 @@ mod tests {
     fn sole_install_hash_is_used_only_when_unambiguous() {
         let temp = TempDir::new().unwrap();
         let root = temp.path();
-        make_dir(root, "Profiles/work");
-        make_dir(root, "Profiles/personal");
+        let work = make_dir(root, "Profiles/work");
+        let personal = make_dir(root, "Profiles/personal");
         write_ini(root, "[Profile0]\nName=Personal\nPath=Profiles/personal\nDefault=1\n[Profile1]\nName=Work\nPath=Profiles/work\n");
         fs::write(
             root.join("installs.ini"),
@@ -541,10 +541,7 @@ mod tests {
             read_firefox_catalog(root, hash.as_deref())
                 .unwrap()
                 .default_profile_id,
-            Some(format!(
-                "firefox-path:{}",
-                root.join("Profiles/work").display()
-            ))
+            Some(format!("firefox-path:{}", work.display()))
         );
         fs::write(
             root.join("installs.ini"),
@@ -554,10 +551,7 @@ mod tests {
         assert_eq!(sole_firefox_install_hash(root), None);
         assert_eq!(
             read_firefox_catalog(root, None).unwrap().default_profile_id,
-            Some(format!(
-                "firefox-path:{}",
-                root.join("Profiles/personal").display()
-            ))
+            Some(format!("firefox-path:{}", personal.display()))
         );
     }
 }

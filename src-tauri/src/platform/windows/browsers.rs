@@ -20,10 +20,7 @@ const CLIENTS: [&str; 2] = [
 fn classify(name: &str, exe: &str) -> (BrowserFamily, bool) {
     let name = name.to_ascii_lowercase();
     let exe = exe.to_ascii_lowercase();
-    let zen = name.contains("zen browser")
-        || name.contains("zenbrowser")
-        || exe.ends_with("\\zen.exe")
-        || exe.ends_with("/zen.exe");
+    let zen = firefox::is_zen_identity(&format!("{name} {exe}"));
     if name.contains("firefox")
         || name.contains("librewolf")
         || zen
