@@ -378,7 +378,7 @@ Regenerate and commit both offline source lists whenever `Cargo.lock` or
 git add packaging/flatpak/cargo-sources.json packaging/flatpak/node-sources.json
 ```
 
-The script pins flatpak-builder-tools. Build locally from the v0.4.6 tag with
+The script pins flatpak-builder-tools. Build locally from the v0.4.7 tag with
 `dbus-run-session -- flatpak run org.flatpak.Builder --user
 --install-deps-from=flathub --force-clean --disable-rofiles-fuse
 --repo=/tmp/linh-flatpak-repo /tmp/linh-flatpak-build

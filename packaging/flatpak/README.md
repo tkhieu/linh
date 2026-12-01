@@ -1,6 +1,6 @@
 # Flatpak packaging
 
-The manifest builds the v0.4.6 git tag with GNOME 51. GNOME 51 is the current
+The manifest builds the v0.4.7 git tag with GNOME 51. GNOME 51 is the current
 stable runtime on Flathub; its 26.08 SDK base supplies WebKitGTK 4.1 and the
 Rust stable (1.98, above Linh's 1.90 minimum) and Node 24 extensions. The
 bundled pnpm 12.11.2 Linux executable is checksummed and runs without Corepack
