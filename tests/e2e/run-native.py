@@ -252,6 +252,36 @@ def chromium_profiles(case, program, root, env, home):
     return {p["id"]: root / p["id"] for p in case["profiles"]}
 
 
+def prewarm_chromium(case, os_name, program, env):
+    # A headless-created profile can still trigger a browser's first GUI
+    # window/onboarding flow. Finish that cold startup before testing URL
+    # delivery, then close the disposable browser instance.
+    flags = [f"--profile-directory={case['landing']}", "--single-argument", "about:blank"]
+    if os_name == "macos":
+        app = str(Path(program).parents[2])
+        process_command(["/usr/bin/open", "-n", "-a", app, "--args", *flags], env, 30)
+    else:
+        process = subprocess.Popen([program, *flags], env=env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if process.poll() not in (None, 0):
+            raise RuntimeError(f"GUI prewarm exited {process.returncode}: {program}")
+    executable = str(Path(program).resolve()).casefold()
+
+    def started():
+        for process in psutil.process_iter(["exe"]):
+            try:
+                if process.info["exe"] and str(Path(process.info["exe"]).resolve()).casefold() == executable:
+                    return True
+            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                pass
+        return False
+
+    wait_until(started, 25, f"GUI prewarm {case['browser']}")
+    time.sleep(8)
+    stop_program_processes(program)
+    print(f"prewarmed GUI {case['browser']} / {case['landing']}", file=sys.stderr, flush=True)
+
+
 def firefox_profiles(case, program, root, env, home):
     if case.get("provision") == "firefox-group-fixture":
         # The fixture was created by the real Firefox selectable-profile service.
@@ -473,6 +503,8 @@ def exercise(case, binary, os_name):
         program, identity, root, family = info
         profiles = (chromium_profiles if family == "chromium" else firefox_profiles)(
             case, program, root, env, home)
+        if family == "chromium":
+            prewarm_chromium(case, os_name, program, env)
         found = discovered(binary, env)
         browser_id = browser_id_for(case, os_name, identity, found, program)
         browser = next((item for item in found if item["id"] == browser_id), None)
