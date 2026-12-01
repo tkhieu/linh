@@ -126,60 +126,6 @@ def stop_program_processes(program):
     psutil.wait_procs(alive, timeout=5)
 
 
-def windows_chrome_state(case, program, root, phase, env):
-    if case["browser"] not in ("chrome-stable", "chrome-unstable"):
-        return
-    script = ("$install = $env:LINH_E2E_BROWSER_INSTALL_DIR; "
-              "Get-CimInstance Win32_Process | Where-Object { "
-              "$_.ExecutablePath -and $_.ExecutablePath.StartsWith("
-              "$install, [StringComparison]::OrdinalIgnoreCase) } | "
-              "Select-Object ProcessId, ParentProcessId, ExecutablePath, CommandLine | "
-              "ConvertTo-Json -Compress -Depth 3")
-    try:
-        processes = process_command(
-            ["pwsh", "-NoProfile", "-Command", script],
-            {**env, "LINH_E2E_BROWSER_INSTALL_DIR": str(Path(program).parent)}, 30)
-    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
-        processes = f"process query failed: {error}"
-    state_path = root / "Local State"
-    try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        state = {"read_error": str(error)}
-
-    def key(*parts):
-        value = state
-        for part in parts:
-            value = value.get(part) if isinstance(value, dict) else None
-        return value
-
-    locks = sorted(str(path.relative_to(root)) for parent in (root, root / case["landing"])
-                   if parent.is_dir() for path in parent.iterdir()
-                   if "lock" in path.name.lower() or "singleton" in path.name.lower())
-    fields = {"profile.last_used": key("profile", "last_used"),
-              "profile.last_active_profiles": key("profile", "last_active_profiles"),
-              "profile.picker_shown": key("profile", "picker_shown"),
-              "browser.enabled_labs_experiments": key("browser", "enabled_labs_experiments"),
-              "background_mode.enabled": key("background_mode", "enabled")}
-    preferences = root / case["landing"] / "Preferences"
-    if preferences.is_file():
-        try:
-            profile_state = json.loads(preferences.read_text(encoding="utf-8"))
-            fields["Preferences.background_mode.enabled"] = profile_state.get("background_mode", {}).get("enabled")
-        except (OSError, ValueError) as error:
-            fields["Preferences.read_error"] = str(error)
-    actual_root = Path(os.environ["LOCALAPPDATA"]) / WIN[case["browser"]][1]
-    fields["runner_root"] = str(actual_root)
-    fields["runner_root_is_junction"] = actual_root.is_junction()
-    fields["runner_root_is_symlink"] = actual_root.is_symlink()
-    fields["runner_root_Local_State"] = (actual_root / "Local State").is_file()
-    fields["runner_root_First_Run"] = (actual_root / "First Run").is_file()
-    fields["runner_root_Profile_1_History"] = (actual_root / "Profile 1" / "History").is_file()
-    print(f"WIN-STATE {case['browser']} {phase}: root={root} "
-          f"locks={locks!r} fields={fields!r} processes={processes.strip() or '[]'}",
-          file=sys.stderr, flush=True)
-
-
 def mount_mac_directory(real_home, scratch, relative, mounts):
     destination = real_home / relative
     target = scratch / relative
@@ -405,9 +351,6 @@ def prewarm_chromium(case, os_name, program, root, env):
         try:
             wait_until(lambda: warm_path in HitHandler.hits, 45,
                        f"normal Chrome Dev prewarm HTTP hit at {root}")
-        except AssertionError:
-            windows_chrome_state(case, program, root, "normal-prewarm-failed", env)
-            raise
         finally:
             kill_process(direct)
             stop_program_processes(program)
@@ -648,12 +591,8 @@ def exercise(case, binary, os_name):
             windows_mount = mount_windows_chrome_dev_data(home, root)
         profiles = (chromium_profiles if family == "chromium" else firefox_profiles)(
             case, program, root, env, home)
-        if os_name == "windows" and family == "chromium":
-            windows_chrome_state(case, program, root, "after-profile-creation", env)
         if family == "chromium":
             prewarm_chromium(case, os_name, program, root, env)
-        if os_name == "windows" and family == "chromium":
-            windows_chrome_state(case, program, root, "after-prewarm", env)
         found = discovered(binary, env)
         browser_id = browser_id_for(case, os_name, identity, found, program)
         browser = next((item for item in found if item["id"] == browser_id), None)
@@ -701,8 +640,6 @@ def exercise(case, binary, os_name):
             profile_arg = str(profile) if os_name == "windows" else target.removeprefix("firefox-path:")
             assert "--profile" in command["args"] and profile_arg in command["args"], f"probe lost profile: {command}"
             print(f"probe {case['browser']}: {json.dumps(command, ensure_ascii=False)}", file=sys.stderr, flush=True)
-        if os_name == "windows" and family == "chromium":
-            windows_chrome_state(case, program, root, "before-route", env)
         linh_stderr = route_log.open("wb")
         routed = subprocess.Popen([binary, url], env=env, stdout=subprocess.DEVNULL, stderr=linh_stderr)
         linh_stderr.close()

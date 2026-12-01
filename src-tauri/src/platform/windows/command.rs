@@ -339,6 +339,25 @@ mod tests {
     }
 
     #[test]
+    fn opera_without_profile_keeps_fixed_args_before_url() {
+        let browser = browser(
+            "Opera Stable",
+            BrowserFamily::Chromium,
+            r#""C:\Program Files\Opera\opera.exe" -noautoupdate -- "%1""#,
+        );
+        let target = Target {
+            browser: browser.id.clone(),
+            profile: None,
+            private: false,
+        };
+        let command = build_launch_command(&browser, &target, "https://example.com/").unwrap();
+        assert_eq!(
+            command.args,
+            ["-noautoupdate", "--single-argument", "https://example.com/"]
+        );
+    }
+
+    #[test]
     fn edge_progid_keeps_fixed_args_before_guard() {
         let browser = browser(
             "Microsoft Edge",
