@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -44,11 +45,18 @@ WIN = {
     "edge": ("Microsoft/Edge/Application/msedge.exe", "Microsoft/Edge/User Data", "edge", "chromium"),
     "brave": ("BraveSoftware/Brave-Browser/Application/brave.exe", "BraveSoftware/Brave-Browser/User Data", "brave", "chromium"),
     "vivaldi": ("Vivaldi/Application/vivaldi.exe", "Vivaldi/User Data", "vivaldi", "chromium"),
-    "opera": ("Opera/launcher.exe", "Opera Software/Opera Stable", "opera", "chromium"),
+    "opera": ("Opera/opera.exe", "Opera Software/Opera Stable", "opera", "chromium"),
     "yandex": ("Yandex/YandexBrowser/Application/browser.exe", "Yandex/YandexBrowser/User Data", "yandex", "chromium"),
     "firefox": ("Mozilla Firefox/firefox.exe", "Mozilla/Firefox", "firefox", "firefox"),
     "librewolf": ("LibreWolf/librewolf.exe", "librewolf", "librewolf", "firefox"),
     "zen": ("Zen Browser/zen.exe", "zen", "zen", "firefox"),
+}
+WIN_INSTALLERS = {
+    "chrome-stable": "googlechrome", "chrome-beta": "googlechromebeta",
+    "chrome-unstable": "googlechromedev", "chromium": "chromium",
+    "brave": "brave", "vivaldi": "vivaldi", "opera": "opera",
+    "firefox": "firefox", "librewolf": "librewolf", "zen": "zen-browser",
+    "yandex": "yandexbrowser",
 }
 
 
@@ -195,7 +203,13 @@ def browser_info(case, os_name, home, env):
              Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)"))]
     program = next((base / exe_subdir for base in bases if (base / exe_subdir).is_file()), None)
     if program is None:
-        return None, "browser executable unavailable after optional install"
+        status_file = Path(os.environ.get("RUNNER_TEMP", "")) / "linh-browser-installs.json"
+        statuses = json.loads(status_file.read_text(encoding="utf-8-sig")) if status_file.is_file() else {}
+        status = statuses.get(WIN_INSTALLERS[key], {})
+        if status.get("installed"):
+            return None, "installer succeeded; executable lookup path missing"
+        return None, (f"optional installers unavailable: Chocolatey={status.get('chocoExit')} "
+                      f"WinGet={status.get('wingetExit')}")
     base = Path(env["APPDATA"]) if key in ("firefox", "librewolf", "zen", "opera") else Path(env["LOCALAPPDATA"])
     root = base / root_subdir
     return (str(program), identity, root, family), ""
@@ -313,6 +327,17 @@ def main_pids(program, profile_path):
 
 
 def windows_chromium_diagnostics(case, program, root, profiles, env, url, command):
+    def recent_urls(directory):
+        history = directory / "History"
+        if not history.is_file():
+            return []
+        with tempfile.TemporaryDirectory() as copy_dir:
+            snapshot = Path(copy_dir) / "History"
+            shutil.copy2(history, snapshot)
+            with sqlite3.connect(f"file:{snapshot.as_posix()}?mode=ro", uri=True) as db:
+                return [row[0] for row in db.execute(
+                    "SELECT url FROM urls ORDER BY last_visit_time DESC LIMIT 8")]
+
     real_root = Path(os.environ["LOCALAPPDATA"]) / WIN[case["browser"]][1]
     print(f"WIN-DIAG {case['browser']} Linh command: {command!r}", file=sys.stderr, flush=True)
     for label, catalog in (("test", root), ("runner", real_root)):
@@ -325,6 +350,9 @@ def windows_chromium_diagnostics(case, program, root, profiles, env, url, comman
                   f"dir={directory.is_dir()} History={(directory / 'History').is_file()} "
                   f"url={history_has(directory, 'chromium', url)}",
                   file=sys.stderr, flush=True)
+            if directory.is_dir():
+                print(f"WIN-DIAG {case['browser']} {label}/{ident} recent URLs: "
+                      f"{recent_urls(directory)!r}", file=sys.stderr, flush=True)
 
     selected = case["landing"]
     controls = (
@@ -351,6 +379,30 @@ def windows_chromium_diagnostics(case, program, root, profiles, env, url, comman
                   file=sys.stderr, flush=True)
         finally:
             kill_process(process)
+    stop_program_processes(program)
+    for label, flags in (
+        ("fresh-no-first-run", ["--no-first-run", "--no-default-browser-check"]),
+        ("fresh-headless", ["--headless=new", "--disable-gpu", "--no-first-run"]),
+    ):
+        control_url = url + "-diagnostic-" + label
+        path = "/" + control_url.rsplit("/", 1)[-1]
+        HitHandler.hits.discard(path)
+        process = subprocess.Popen([program, *flags, f"--user-data-dir={root}",
+                                    f"--profile-directory={selected}", control_url], env=env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            try:
+                wait_until(lambda: path in HitHandler.hits, 20, f"{label} direct hit")
+                hit = True
+            except AssertionError:
+                hit = False
+            print(f"WIN-DIAG {case['browser']} direct {label}: hit={hit} "
+                  f"exit={process.poll()} target_history="
+                  f"{history_has(profiles[selected], 'chromium', control_url)}",
+                  file=sys.stderr, flush=True)
+        finally:
+            kill_process(process)
+            stop_program_processes(program)
 
 
 def exercise(case, binary, os_name):

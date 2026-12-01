@@ -38,6 +38,7 @@ for name, app, args in (
     except subprocess.TimeoutExpired as error:
         print(f"direct {name}: timeout after {time.monotonic()-start:.1f}s "
               f"stdout={error.stdout!r} stderr={error.stderr!r}", flush=True)
+        (root / "failed").touch()
     matches = subprocess.run(["ps", "-axo", "pid,command"], capture_output=True,
                              text=True, check=True).stdout.splitlines()
     print(f"direct {name} processes: {[line for line in matches if str(root) in line][:8]!r}",
@@ -60,3 +61,7 @@ done
 
 echo '=== LaunchServices and syspolicyd recent log ==='
 log show --last 2m --style compact --predicate 'subsystem == "com.apple.launchservices" OR process == "syspolicyd"' 2>&1 | tail -40
+if [ -f "$probe_dir/failed" ]; then
+  echo 'Direct open timed out outside Linh; stopping before profile scenarios.'
+  exit 1
+fi
