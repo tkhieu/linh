@@ -369,6 +369,7 @@ def exercise(case, binary, os_name):
             except AssertionError as error:
                 raise AssertionError(f"{error}; last command: {command}") from error
             before = main_pids(program, profile)
+            assert before, "target Firefox instance exited before route"
             assert "--new-instance" not in command["args"], f"running-profile probe used --new-instance: {command}"
             profile_arg = str(profile) if os_name == "windows" else target.removeprefix("firefox-path:")
             assert "--profile" in command["args"] and profile_arg in command["args"], f"probe lost profile: {command}"
@@ -377,17 +378,27 @@ def exercise(case, binary, os_name):
         routed = subprocess.Popen([binary, url], env=env, stdout=subprocess.DEVNULL, stderr=linh_stderr)
         linh_stderr.close()
         wait_until(lambda: path in HitHandler.hits, 75, f"HTTP hit {path}")
-        wait_until(lambda: history_has(profiles[case["landing"]], family, url), 35,
-                   "expected profile history")
+        observed = {}
+
+        def landing_matches():
+            nonlocal observed
+            observed = {ident: history_has(profile, family, url)
+                        for ident, profile in profiles.items()}
+            return all(present == (ident == case["landing"])
+                       for ident, present in observed.items())
+
+        try:
+            wait_until(landing_matches, 35, "expected profile history only")
+        except AssertionError as error:
+            raise AssertionError(f"{error}; observed histories: {observed}") from error
         if running:
             time.sleep(2)
-            assert main_pids(program, profiles[case["landing"]]) == before, "second Firefox main process stayed up"
-            assert running.poll() is None, "target Firefox instance exited during route"
+            after = main_pids(program, profiles[case["landing"]])
+            print(f"instance {case['browser']}: before={sorted(before)} after={sorted(after)}",
+                  file=sys.stderr, flush=True)
+            assert after == before, "running Firefox instance changed during route"
             errors = browser_log.read_text(errors="replace") + route_log.read_text(errors="replace")
             assert "already running" not in errors.lower(), f"Firefox already-running error: {errors[-400:]}"
-        for ident, profile in profiles.items():
-            present = history_has(profile, family, url)
-            assert present == (ident == case["landing"]), f"wrong landing in {ident}: {present}"
         return "pass", ""
     except AssertionError as error:
         log = state / "linh.log"
@@ -395,6 +406,15 @@ def exercise(case, binary, os_name):
         stderr = route_log.read_text(errors="replace")[-300:] if route_log.is_file() else ""
         browser_stderr = browser_log.read_text(errors="replace")[-300:] if browser_log.is_file() else ""
         detail = f"{error}; Linh log: {tail}; Linh stderr: {stderr}; browser stderr: {browser_stderr}"
+        if info is not None and info[3] == "chromium":
+            processes = []
+            for process in psutil.process_iter(["exe", "cmdline"]):
+                try:
+                    if process.info["exe"] and Path(process.info["exe"]).name.lower() == Path(info[0]).name.lower():
+                        processes.append((process.pid, process.info["cmdline"]))
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+            detail += f"; browser processes: {processes[:4]}"
         print(f"FAIL {case['browser']} / {case['name']}: {detail}", file=sys.stderr, flush=True)
         return "fail", detail
     except Exception as error:
