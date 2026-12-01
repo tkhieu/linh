@@ -312,6 +312,47 @@ def main_pids(program, profile_path):
     return result
 
 
+def windows_chromium_diagnostics(case, program, root, profiles, env, url, command):
+    real_root = Path(os.environ["LOCALAPPDATA"]) / WIN[case["browser"]][1]
+    print(f"WIN-DIAG {case['browser']} Linh command: {command!r}", file=sys.stderr, flush=True)
+    for label, catalog in (("test", root), ("runner", real_root)):
+        print(f"WIN-DIAG {case['browser']} {label} root={catalog} "
+              f"Local State exists={(catalog / 'Local State').is_file()}",
+              file=sys.stderr, flush=True)
+        for ident in ("Default", *profiles):
+            directory = catalog / ident
+            print(f"WIN-DIAG {case['browser']} {label}/{ident}: "
+                  f"dir={directory.is_dir()} History={(directory / 'History').is_file()} "
+                  f"url={history_has(directory, 'chromium', url)}",
+                  file=sys.stderr, flush=True)
+
+    selected = case["landing"]
+    controls = (
+        ("exact", [command["program"], *command["args"][:-1]]),
+        ("no-single-argument", [program, f"--profile-directory={selected}"]),
+        ("explicit-user-data-dir", [program, f"--user-data-dir={root}",
+                                    f"--profile-directory={selected}"]),
+    )
+    for label, prefix in controls:
+        control_url = url + "-diagnostic-" + label
+        path = "/" + control_url.rsplit("/", 1)[-1]
+        HitHandler.hits.discard(path)
+        process = subprocess.Popen([*prefix, control_url], env=env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            try:
+                wait_until(lambda: path in HitHandler.hits, 15, f"{label} direct hit")
+                hit = True
+            except AssertionError:
+                hit = False
+            print(f"WIN-DIAG {case['browser']} direct {label}: hit={hit} "
+                  f"exit={process.poll()} target_history="
+                  f"{history_has(profiles[selected], 'chromium', control_url)}",
+                  file=sys.stderr, flush=True)
+        finally:
+            kill_process(process)
+
+
 def exercise(case, binary, os_name):
     if case.get("provision") == "both-roots":
         return "skip", "Linux-only legacy/XDG catalog precedence has no native equivalent"
@@ -401,6 +442,13 @@ def exercise(case, binary, os_name):
             assert "already running" not in errors.lower(), f"Firefox already-running error: {errors[-400:]}"
         return "pass", ""
     except AssertionError as error:
+        if (os_name == "windows" and info is not None and info[3] == "chromium"
+                and "HTTP hit" in str(error) and "profiles" in locals() and "command" in locals()):
+            try:
+                windows_chromium_diagnostics(case, program, root, profiles, env, url, command)
+            except Exception as diagnostic_error:
+                print(f"WIN-DIAG {case['browser']} failed: {diagnostic_error}",
+                      file=sys.stderr, flush=True)
         log = state / "linh.log"
         tail = log.read_text(errors="replace")[-600:] if log.is_file() else ""
         stderr = route_log.read_text(errors="replace")[-300:] if route_log.is_file() else ""

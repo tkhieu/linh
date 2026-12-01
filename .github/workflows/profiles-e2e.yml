@@ -53,6 +53,9 @@ jobs:
       - name: Install browsers (optional)
         shell: bash
         run: tests/e2e/provision/install-macos.sh
+      - name: Diagnose direct browser launch
+        shell: bash
+        run: bash tests/e2e/provision/diagnose-macos.sh
       - name: Build debug Linh and install Python dependency
         shell: bash
         run: |
