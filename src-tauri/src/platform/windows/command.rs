@@ -1,9 +1,22 @@
 //! Windows registry commands use CRT quoting and `%1`, not Desktop Entry `Exec` syntax.
+use std::path::{Path, PathBuf};
+
 use linh_core::{
     firefox_profile_flags, Browser, BrowserFamily, InstallKind, LaunchCommand, ProfileKind, Target,
 };
 
 use super::registry;
+
+fn firefox_cli_path(path: &Path) -> PathBuf {
+    let value = path.to_string_lossy();
+    if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(local) = value.strip_prefix(r"\\?\") {
+        PathBuf::from(local)
+    } else {
+        path.to_path_buf()
+    }
+}
 
 /// Split a Windows command line using the standard backslash-before-quote rule.
 fn split_command_line(raw: &str) -> Option<Vec<String>> {
@@ -131,7 +144,11 @@ pub fn build_launch_command_with_profile_running(
         parse_registry_command(exec).ok_or("invalid Windows registry command")?;
     let mut args = Vec::new();
     for arg in source_args {
+        // Some registry URL handlers (Opera) put `--` before `%1`.
+        // Keeping it would turn our selected-profile switch into a positional
+        // argument, so the URL would open in Default instead.
         if matches!(arg.as_str(), "%1" | "%L" | "%l" | "%u" | "%U")
+            || arg == "--"
             || arg.eq_ignore_ascii_case("--single-argument")
             || (browser.family == BrowserFamily::Firefox
                 && ["-osint", "-url", "-private-window"]
@@ -161,13 +178,14 @@ pub fn build_launch_command_with_profile_running(
     }
     if browser.family == BrowserFamily::Firefox {
         // Firefox's -osint sanitizer accepts only its registered -url or
-        // -private-window form, with the URL as the final argument.
+        // -private-window form, with the URL as the final argument. A
+        // selected profile adds switches that the sanitizer rejects.
         // https://github.com/mozilla-firefox/firefox/blob/main/browser/docs/CommandLineParameters.md
         if let Some(ProfileKind::FirefoxPath(path)) = profile {
             args.extend(firefox_profile_flags(
-                &path,
+                &firefox_cli_path(&path),
                 profile_running,
-                true,
+                false,
                 (target.private && browser.supports_private).then_some("-private-window"),
             ));
         } else {
@@ -301,7 +319,7 @@ mod tests {
         let browser = browser(
             "Opera Stable",
             BrowserFamily::Chromium,
-            r#""C:\Program Files\Opera\opera.exe" "%1""#,
+            r#""C:\Program Files\Opera\opera.exe" -noautoupdate -- "%1""#,
         );
         let target = Target {
             browser: browser.id.clone(),
@@ -312,10 +330,30 @@ mod tests {
         assert_eq!(
             command.args,
             [
+                "-noautoupdate",
                 "--profile-directory=Profile 1",
                 "--single-argument",
                 "https://example.com"
             ]
+        );
+    }
+
+    #[test]
+    fn opera_without_profile_keeps_fixed_args_before_url() {
+        let browser = browser(
+            "Opera Stable",
+            BrowserFamily::Chromium,
+            r#""C:\Program Files\Opera\opera.exe" -noautoupdate -- "%1""#,
+        );
+        let target = Target {
+            browser: browser.id.clone(),
+            profile: None,
+            private: false,
+        };
+        let command = build_launch_command(&browser, &target, "https://example.com/").unwrap();
+        assert_eq!(
+            command.args,
+            ["-noautoupdate", "--single-argument", "https://example.com/"]
         );
     }
 
@@ -374,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn firefox_profile_argv_respects_running_status_and_osint() {
+    fn firefox_profile_argv_respects_running_status_without_osint() {
         let browser = browser(
             "Mozilla Firefox",
             BrowserFamily::Firefox,
@@ -392,7 +430,6 @@ mod tests {
                     "--profile",
                     r"C:\Users\Zoë\Firefox Profiles\🦊",
                     "--new-instance",
-                    "-osint",
                     "-url",
                     "https://example.com/",
                 ],
@@ -402,7 +439,6 @@ mod tests {
                 vec![
                     "--profile",
                     r"C:\Users\Zoë\Firefox Profiles\🦊",
-                    "-osint",
                     "-url",
                     "https://example.com/",
                 ],
@@ -438,7 +474,6 @@ mod tests {
                     "--profile",
                     r"C:\Users\Zoë\Firefox Profiles\🦊",
                     "--new-instance",
-                    "-osint",
                     "-private-window",
                     "https://example.com/",
                 ],
@@ -448,7 +483,6 @@ mod tests {
                 vec![
                     "--profile",
                     r"C:\Users\Zoë\Firefox Profiles\🦊",
-                    "-osint",
                     "-private-window",
                     "https://example.com/",
                 ],
@@ -463,6 +497,35 @@ mod tests {
             .unwrap();
             assert_eq!(command.args, expected);
         }
+    }
+
+    #[test]
+    fn firefox_profile_argv_removes_verbatim_prefix_from_windows_path() {
+        let browser = browser(
+            "Mozilla Firefox",
+            BrowserFamily::Firefox,
+            r#""C:\Program Files\Mozilla Firefox\firefox.exe" -osint -url "%1""#,
+        );
+        let target = Target {
+            browser: browser.id.clone(),
+            profile: Some(r"firefox-path:\\?\C:\Users\Zoë\Firefox Profiles\🦊".into()),
+            private: false,
+        };
+        let command = build_launch_command_with_profile_running(
+            &browser,
+            &target,
+            "https://example.com/",
+            true,
+        )
+        .unwrap();
+        assert_eq!(command.args[0], "--profile");
+        assert_eq!(command.args[1], r"C:\Users\Zoë\Firefox Profiles\🦊");
+        assert!(!command.args.contains(&"-osint".to_string()));
+        assert!(!command.args.contains(&"--new-instance".to_string()));
+        assert_eq!(
+            firefox_cli_path(Path::new(r"\\?\UNC\server\share\profile")),
+            PathBuf::from(r"\\server\share\profile")
+        );
     }
 
     #[test]
