@@ -122,9 +122,16 @@ def mount_mac_directory(real_home, scratch, relative, mounts):
     if destination.exists() or destination.is_symlink():
         backup.parent.mkdir(parents=True, exist_ok=True)
         destination.rename(backup)
-    destination.symlink_to(target, target_is_directory=True)
     mounts.append((destination, backup))
+    destination.symlink_to(target, target_is_directory=True)
     return destination
+
+
+def restore_mac_mounts(mounts):
+    for destination, backup in reversed(mounts):
+        destination.unlink(missing_ok=True)
+        if backup.exists() or backup.is_symlink():
+            backup.rename(destination)
 
 
 def setup(case, os_name):
@@ -138,9 +145,14 @@ def setup(case, os_name):
         # user's home, restoring anything that was there after each case.
         real_home = Path(os.environ["HOME"]).resolve()
         support = "Library/Application Support"
-        mount_mac_directory(real_home, home, f"{support}/{MAC[case['browser']][3]}", mounts)
-        config = mount_mac_directory(real_home, home, f"{support}/Linh", mounts)
-        state = mount_mac_directory(real_home, home, "Library/Logs/Linh", mounts)
+        try:
+            mount_mac_directory(real_home, home, f"{support}/{MAC[case['browser']][3]}", mounts)
+            config = mount_mac_directory(real_home, home, f"{support}/Linh", mounts)
+            state = mount_mac_directory(real_home, home, "Library/Logs/Linh", mounts)
+        except Exception:
+            restore_mac_mounts(mounts)
+            shutil.rmtree(home, ignore_errors=True)
+            raise
     else:
         env["HOME"] = str(home)
         env["USERPROFILE"] = str(home)
@@ -148,8 +160,13 @@ def setup(case, os_name):
         env["LOCALAPPDATA"] = str(home / "AppData/Local")
         config = Path(env["APPDATA"]) / "Linh"
         state = Path(env["LOCALAPPDATA"]) / "Linh"
-    config.mkdir(parents=True)
-    state.mkdir(parents=True)
+    try:
+        config.mkdir(parents=True, exist_ok=True)
+        state.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        restore_mac_mounts(mounts)
+        shutil.rmtree(home, ignore_errors=True)
+        raise
     return home, env, config, state, mounts
 
 
@@ -347,7 +364,7 @@ def exercise(case, binary, os_name):
                 raise AssertionError(f"{error}; last command: {command}") from error
             before = main_pids(program, profile)
             assert "--new-instance" not in command["args"], f"running-profile probe used --new-instance: {command}"
-            assert "--profile" in command["args"] and str(profile) in command["args"], f"probe lost profile: {command}"
+            assert "--profile" in command["args"] and target.removeprefix("firefox-path:") in command["args"], f"probe lost profile: {command}"
             print(f"probe {case['browser']}: {json.dumps(command, ensure_ascii=False)}", file=sys.stderr, flush=True)
         linh_stderr = route_log.open("wb")
         routed = subprocess.Popen([binary, url], env=env, stdout=subprocess.DEVNULL, stderr=linh_stderr)
@@ -384,10 +401,7 @@ def exercise(case, binary, os_name):
         if os_name == "macos":
             if info is not None:
                 stop_program_processes(info[0])
-            for destination, backup in reversed(mounts):
-                destination.unlink(missing_ok=True)
-                if backup.exists() or backup.is_symlink():
-                    backup.rename(destination)
+            restore_mac_mounts(mounts)
         shutil.rmtree(home, ignore_errors=True)
 
 
