@@ -343,9 +343,12 @@ def recent_chromium_urls(directory):
                 source = Path(str(history) + suffix)
                 if source.is_file():
                     shutil.copy2(source, Path(str(snapshot) + suffix))
-            with sqlite3.connect(f"file:{snapshot.as_posix()}?mode=ro", uri=True) as db:
+            db = sqlite3.connect(f"file:{snapshot.as_posix()}?mode=ro", uri=True)
+            try:
                 return [row[0] for row in db.execute(
                     "SELECT url FROM urls ORDER BY last_visit_time DESC LIMIT 8")]
+            finally:
+                db.close()
         except (OSError, sqlite3.Error) as error:
             return [f"snapshot unavailable: {error}"]
 
@@ -361,6 +364,7 @@ def mac_chromium_diagnostics(case, program, root, profiles, env, url, command):
     stop_program_processes(program)
     for label, flags in (
         ("no-single", []),
+        ("with-single-warmed", ["--single-argument"]),
         ("no-first-run", ["--no-first-run", "--no-default-browser-check"]),
         ("explicit-user-data", [f"--user-data-dir={root}", "--no-first-run",
                                 "--no-default-browser-check"]),
@@ -380,9 +384,10 @@ def mac_chromium_diagnostics(case, program, root, profiles, env, url, command):
             hit = True
         except AssertionError:
             hit = False
+        observed = {ident: history_has(profile, "chromium", control_url)
+                    for ident, profile in profiles.items()}
         print(f"MAC-DIAG {case['browser']} direct {label}: open={exit_status} "
-              f"hit={hit} target_history="
-              f"{history_has(profiles[selected], 'chromium', control_url)}",
+              f"hit={hit} histories={observed}",
               file=sys.stderr, flush=True)
         stop_program_processes(program)
 
@@ -401,9 +406,6 @@ def windows_chromium_diagnostics(case, program, root, profiles, env, url, comman
                   f"dir={directory.is_dir()} History={(directory / 'History').is_file()} "
                   f"url={history_has(directory, 'chromium', url)}",
                   file=sys.stderr, flush=True)
-            if directory.is_dir():
-                print(f"WIN-DIAG {case['browser']} {label}/{ident} recent URLs: "
-                      f"{recent_chromium_urls(directory)!r}", file=sys.stderr, flush=True)
 
     selected = case["landing"]
     controls = (

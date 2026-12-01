@@ -126,6 +126,7 @@ jobs:
           pnpm --dir ui build
           python -m pip install psutil
           cargo build -p linh
+          cargo test -p linh platform::windows::command::tests
       - name: Run shared scenarios
         shell: pwsh
         run: |
