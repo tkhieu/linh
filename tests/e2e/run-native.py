@@ -252,11 +252,21 @@ def chromium_profiles(case, program, root, env, home):
     return {p["id"]: root / p["id"] for p in case["profiles"]}
 
 
-def prewarm_chromium(case, os_name, program, env):
+def prewarm_chromium(case, os_name, program, root, env):
     # A headless-created profile can still trigger a browser's first GUI
     # window/onboarding flow. Finish that cold startup before testing URL
     # delivery, then close the disposable browser instance.
     flags = [f"--profile-directory={case['landing']}", "--single-argument", "about:blank"]
+    warm_path = None
+    if os_name == "windows" and case["browser"] == "chrome-unstable":
+        # Chrome Dev's first GUI start accepted the process but discarded the
+        # scenario URL on the hosted image. A direct launch with these setup
+        # flags reached HTTP; require that result before handing off to Linh.
+        warm_path = f"/prewarm-{case['browser']}"
+        HitHandler.hits.discard(warm_path)
+        flags = [f"--user-data-dir={root}", "--no-first-run",
+                 "--no-default-browser-check", f"--profile-directory={case['landing']}",
+                 f"http://127.0.0.1:{PORT}{warm_path}"]
     if os_name == "macos":
         app = str(Path(program).parents[2])
         process_command(["/usr/bin/open", "-n", "-a", app, "--args", *flags], env, 30)
@@ -277,8 +287,22 @@ def prewarm_chromium(case, os_name, program, env):
         return False
 
     wait_until(started, 25, f"GUI prewarm {case['browser']}")
-    time.sleep(8)
+    if warm_path:
+        wait_until(lambda: warm_path in HitHandler.hits, 45,
+                   f"GUI prewarm HTTP hit {case['browser']}")
+    else:
+        time.sleep(8)
     stop_program_processes(program)
+    # Vivaldi can rewrite the display name during its first GUI startup.
+    # Restore the names the browser accepted during real profile creation
+    # before checking Linh's discovery output.
+    state_path = root / "Local State"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    for profile in case["profiles"]:
+        entry = state["profile"]["info_cache"][profile["id"]]
+        entry["name"] = profile["name"]
+        entry["is_using_default_name"] = False
+    state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
     print(f"prewarmed GUI {case['browser']} / {case['landing']}", file=sys.stderr, flush=True)
 
 
@@ -504,7 +528,7 @@ def exercise(case, binary, os_name):
         profiles = (chromium_profiles if family == "chromium" else firefox_profiles)(
             case, program, root, env, home)
         if family == "chromium":
-            prewarm_chromium(case, os_name, program, env)
+            prewarm_chromium(case, os_name, program, root, env)
         found = discovered(binary, env)
         browser_id = browser_id_for(case, os_name, identity, found, program)
         browser = next((item for item in found if item["id"] == browser_id), None)
@@ -587,7 +611,8 @@ def exercise(case, binary, os_name):
                 print(f"MAC-DIAG {case['browser']} failed: {diagnostic_error}",
                       file=sys.stderr, flush=True)
         if (os_name == "windows" and info is not None and info[3] == "chromium"
-                and "HTTP hit" in str(error) and "profiles" in locals() and "command" in locals()):
+                and ("HTTP hit" in str(error) or "expected profile history" in str(error))
+                and "profiles" in locals() and "command" in locals()):
             try:
                 windows_chromium_diagnostics(case, program, root, profiles, env, url, command)
             except Exception as diagnostic_error:
