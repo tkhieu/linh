@@ -340,6 +340,12 @@ def exercise(case, binary, os_name):
         target = write_config(case, config, browser_id, token, profiles, family)
         HitHandler.hits.discard(path)
         before = set()
+        if not case.get("running_profile"):
+            probe_env = {**env, "LINH_E2E_PROBE_COMMAND": json.dumps(
+                {"browser": browser_id, "profile": target, "private": False})}
+            command = json.loads(process_command([binary], probe_env, 60))
+            print(f"launch {case['browser']}: {json.dumps(command, ensure_ascii=True)}",
+                  file=sys.stderr, flush=True)
         if case.get("running_profile"):
             profile = profiles[case["landing"]]
             browser_stderr = browser_log.open("wb")
@@ -364,7 +370,8 @@ def exercise(case, binary, os_name):
                 raise AssertionError(f"{error}; last command: {command}") from error
             before = main_pids(program, profile)
             assert "--new-instance" not in command["args"], f"running-profile probe used --new-instance: {command}"
-            assert "--profile" in command["args"] and target.removeprefix("firefox-path:") in command["args"], f"probe lost profile: {command}"
+            profile_arg = str(profile) if os_name == "windows" else target.removeprefix("firefox-path:")
+            assert "--profile" in command["args"] and profile_arg in command["args"], f"probe lost profile: {command}"
             print(f"probe {case['browser']}: {json.dumps(command, ensure_ascii=False)}", file=sys.stderr, flush=True)
         linh_stderr = route_log.open("wb")
         routed = subprocess.Popen([binary, url], env=env, stdout=subprocess.DEVNULL, stderr=linh_stderr)
