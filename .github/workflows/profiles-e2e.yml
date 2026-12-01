@@ -60,6 +60,7 @@ jobs:
           pnpm --dir ui install --frozen-lockfile
           pnpm --dir ui build
           python -m pip install psutil
+          python -m unittest discover -s tests/e2e -p 'test_native_install_status.py'
           cargo build -p linh
       - name: Run shared scenarios
         shell: bash
@@ -122,6 +123,7 @@ jobs:
           pnpm --dir ui install --frozen-lockfile
           pnpm --dir ui build
           python -m pip install psutil
+          python -m unittest discover -s tests/e2e -p 'test_native_install_status.py'
           cargo build -p linh
           cargo test -p linh platform::windows::command::tests
       - name: Run shared scenarios

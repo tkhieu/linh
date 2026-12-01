@@ -58,6 +58,11 @@ WIN_INSTALLERS = {
     "firefox": "firefox", "librewolf": "librewolf", "zen": "zen-browser",
     "yandex": "yandexbrowser",
 }
+MAC_APPLICATIONS = Path("/Applications")
+
+
+class BrowserInstallAnomaly(RuntimeError):
+    """An installed browser is present but cannot be exercised as expected."""
 
 
 def process_command(command, env, timeout=60):
@@ -163,6 +168,13 @@ def windows_chrome_state(case, program, root, phase, env):
             fields["Preferences.background_mode.enabled"] = profile_state.get("background_mode", {}).get("enabled")
         except (OSError, ValueError) as error:
             fields["Preferences.read_error"] = str(error)
+    actual_root = Path(os.environ["LOCALAPPDATA"]) / WIN[case["browser"]][1]
+    fields["runner_root"] = str(actual_root)
+    fields["runner_root_is_junction"] = actual_root.is_junction()
+    fields["runner_root_is_symlink"] = actual_root.is_symlink()
+    fields["runner_root_Local_State"] = (actual_root / "Local State").is_file()
+    fields["runner_root_First_Run"] = (actual_root / "First Run").is_file()
+    fields["runner_root_Profile_1_History"] = (actual_root / "Profile 1" / "History").is_file()
     print(f"WIN-STATE {case['browser']} {phase}: root={root} "
           f"locks={locks!r} fields={fields!r} processes={processes.strip() or '[]'}",
           file=sys.stderr, flush=True)
@@ -225,21 +237,65 @@ def setup(case, os_name):
     return home, env, config, state, mounts
 
 
+def mount_windows_chrome_dev_data(home, root):
+    # Chrome Dev on the hosted image chooses the runner account's real
+    # LocalAppData even when Linh and the browser inherit our test environment.
+    # Redirect only its data root, and only on a disposable Windows runner.
+    if os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true":
+        raise RuntimeError("Chrome Dev data mount requires a disposable Windows runner")
+    actual = Path(os.environ["LOCALAPPDATA"]) / WIN["chrome-unstable"][1]
+    backup = home / "original" / "chrome-dev-user-data"
+    root.mkdir(parents=True, exist_ok=True)
+    actual.parent.mkdir(parents=True, exist_ok=True)
+    had_original = actual.exists()
+    if had_original:
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        actual.rename(backup)
+    try:
+        try:
+            actual.symlink_to(root, target_is_directory=True)
+        except OSError:
+            result = subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(actual), str(root)],
+                                    capture_output=True, text=True, encoding="utf-8",
+                                    errors="replace", timeout=15)
+            if result.returncode:
+                raise RuntimeError(f"Chrome Dev junction failed: {result.stderr[-500:]}")
+    except Exception:
+        if had_original:
+            backup.rename(actual)
+        raise
+    print(f"WIN-MOUNT Chrome Dev {actual} -> {root}; backed_up={had_original}",
+          file=sys.stderr, flush=True)
+    return actual, backup, had_original
+
+
+def restore_windows_chrome_dev_data(mount):
+    actual, backup, had_original = mount
+    if actual.is_junction():
+        actual.rmdir()
+    elif actual.is_symlink():
+        actual.unlink()
+    else:
+        raise RuntimeError(f"Chrome Dev data mount disappeared: {actual}")
+    if had_original:
+        backup.rename(actual)
+
+
 def browser_info(case, os_name, home, env):
     key = case["browser"]
     if os_name == "macos":
         app_name, exe_name, browser_id, subdir, family = MAC[key]
-        app = Path("/Applications") / f"{app_name}.app"
+        app = MAC_APPLICATIONS / f"{app_name}.app"
         if not app.is_dir():
             return None, "application bundle unavailable"
         info_path = app / "Contents/Info.plist"
         with info_path.open("rb") as stream:
             actual_id = plistlib.load(stream).get("CFBundleIdentifier", "").lower()
         if actual_id != browser_id:
-            return None, f"unexpected bundle ID {actual_id}"
+            raise BrowserInstallAnomaly(f"unexpected bundle ID {actual_id}: {app}")
         program = app / "Contents/MacOS" / exe_name
         if not program.is_file():
-            return None, "browser executable unavailable"
+            raise BrowserInstallAnomaly(f"browser executable unavailable: {program}")
         root = Path(env["HOME"]) / "Library/Application Support" / subdir
         return (str(program), browser_id, root, family), ""
     exe_subdir, root_subdir, identity, family = WIN[key]
@@ -250,11 +306,17 @@ def browser_info(case, os_name, home, env):
              Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)"))]
     program = next((base / exe_subdir for base in bases if (base / exe_subdir).is_file()), None)
     if program is None:
+        package = WIN_INSTALLERS.get(key)
+        if package is None:
+            raise BrowserInstallAnomaly(f"preinstalled browser executable unavailable: {exe_subdir}")
         status_file = Path(os.environ.get("RUNNER_TEMP", "")) / "linh-browser-installs.json"
         statuses = json.loads(status_file.read_text(encoding="utf-8-sig")) if status_file.is_file() else {}
-        status = statuses.get(WIN_INSTALLERS[key], {})
+        status = statuses.get(package, {})
         if status.get("installed"):
-            return None, "installer succeeded; executable lookup path missing"
+            raise BrowserInstallAnomaly(
+                f"installer succeeded; executable lookup path missing: {exe_subdir}")
+        if not status:
+            raise BrowserInstallAnomaly(f"executable and installer status unavailable: {exe_subdir}")
         if status.get("wingetExit") == -1978335215:
             return None, "WinGet installer hash mismatch (Chocolatey package unavailable)"
         return None, (f"optional installers unavailable: Chocolatey={status.get('chocoExit')} "
@@ -304,16 +366,6 @@ def prewarm_chromium(case, os_name, program, root, env):
     # window/onboarding flow. Finish that cold startup before testing URL
     # delivery, then close the disposable browser instance.
     flags = [f"--profile-directory={case['landing']}", "--single-argument", "about:blank"]
-    warm_path = None
-    if os_name == "windows" and case["browser"] == "chrome-unstable":
-        # Chrome Dev's first GUI start accepted the process but discarded the
-        # scenario URL on the hosted image. A direct launch with these setup
-        # flags reached HTTP; require that result before handing off to Linh.
-        warm_path = f"/prewarm-{case['browser']}"
-        HitHandler.hits.discard(warm_path)
-        flags = [f"--user-data-dir={root}", "--no-first-run",
-                 "--no-default-browser-check", f"--profile-directory={case['landing']}",
-                 f"http://127.0.0.1:{PORT}{warm_path}"]
     if os_name == "macos":
         app = str(Path(program).parents[2])
         process_command(["/usr/bin/open", "-n", "-a", app, "--args", *flags], env, 30)
@@ -339,12 +391,26 @@ def prewarm_chromium(case, os_name, program, root, env):
         return False
 
     wait_until(started, 60, f"GUI main process with {case['landing']} for {case['browser']}")
-    if warm_path:
-        wait_until(lambda: warm_path in HitHandler.hits, 45,
-                   f"GUI prewarm HTTP hit {case['browser']}")
-    else:
-        time.sleep(8)
+    time.sleep(8)
     stop_program_processes(program)
+    if os_name == "windows" and case["browser"] == "chrome-unstable":
+        # Confirm the normal Windows launch path now uses the redirected data
+        # root and accepts a URL before asking Linh to route its own token.
+        warm_path = f"/prewarm-{case['browser']}"
+        HitHandler.hits.discard(warm_path)
+        direct = subprocess.Popen([program, f"--profile-directory={case['landing']}",
+                                   "--single-argument", f"http://127.0.0.1:{PORT}{warm_path}"],
+                                  env=env, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL)
+        try:
+            wait_until(lambda: warm_path in HitHandler.hits, 45,
+                       f"normal Chrome Dev prewarm HTTP hit at {root}")
+        except AssertionError:
+            windows_chrome_state(case, program, root, "normal-prewarm-failed", env)
+            raise
+        finally:
+            kill_process(direct)
+            stop_program_processes(program)
     # Vivaldi can rewrite the display name during its first GUI startup.
     # Restore the names the browser accepted during real profile creation
     # before checking Linh's discovery output.
@@ -570,6 +636,7 @@ def exercise(case, binary, os_name):
     info, unavailable = None, ""
     home, env, config, state, mounts = setup(case, os_name)
     routed = running = None
+    windows_mount = None
     route_log = home / "linh.stderr"
     browser_log = home / "browser.stderr"
     try:
@@ -577,6 +644,8 @@ def exercise(case, binary, os_name):
         if info is None:
             return "skip", unavailable
         program, identity, root, family = info
+        if os_name == "windows" and case["browser"] == "chrome-unstable":
+            windows_mount = mount_windows_chrome_dev_data(home, root)
         profiles = (chromium_profiles if family == "chromium" else firefox_profiles)(
             case, program, root, env, home)
         if os_name == "windows" and family == "chromium":
@@ -660,6 +729,9 @@ def exercise(case, binary, os_name):
             errors = browser_log.read_text(errors="replace") + route_log.read_text(errors="replace")
             assert "already running" not in errors.lower(), f"Firefox already-running error: {errors[-400:]}"
         return "pass", ""
+    except BrowserInstallAnomaly as error:
+        print(f"FAIL {case['browser']} / {case['name']}: {error}", file=sys.stderr, flush=True)
+        return "provision-fail", str(error)
     except AssertionError as error:
         if (os_name == "macos" and case["browser"] == "chrome-stable"
                 and "HTTP hit" in str(error) and "profiles" in locals() and "command" in locals()):
@@ -700,11 +772,24 @@ def exercise(case, binary, os_name):
         kill_process(routed)
         kill_process(running)
         stop_home_processes(home)
+        if windows_mount is not None:
+            stop_program_processes(info[0])
+            restore_windows_chrome_dev_data(windows_mount)
         if os_name == "macos":
             if info is not None:
                 stop_program_processes(info[0])
             restore_mac_mounts(mounts)
         shutil.rmtree(home, ignore_errors=True)
+
+
+def scenario_result(raw, expected):
+    if raw == "provision-fail":
+        return "fail"
+    if raw == "fail" and expected == "xfail":
+        return "xfail"
+    if raw == "pass" and expected == "xfail":
+        return "xpass"
+    return raw
 
 
 def main():
@@ -725,8 +810,7 @@ def main():
             case = tomllib.loads(file.read_text(encoding="utf-8"))
             print(f"Running {case['browser']} / {case['name']}", file=sys.stderr, flush=True)
             raw, detail = exercise(case, args.binary, args.os)
-            result = "xfail" if raw == "fail" and case["expected"] == "xfail" else (
-                "xpass" if raw == "pass" and case["expected"] == "xfail" else raw)
+            result = scenario_result(raw, case["expected"])
             rows.append((case["browser"], case["name"], result, detail.replace("\n", " ").replace("|", "/")[:250]))
     finally:
         server.shutdown()
