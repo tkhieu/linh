@@ -208,6 +208,8 @@ def browser_info(case, os_name, home, env):
         status = statuses.get(WIN_INSTALLERS[key], {})
         if status.get("installed"):
             return None, "installer succeeded; executable lookup path missing"
+        if status.get("wingetExit") == -1978335215:
+            return None, "WinGet installer hash mismatch (Chocolatey package unavailable)"
         return None, (f"optional installers unavailable: Chocolatey={status.get('chocoExit')} "
                       f"WinGet={status.get('wingetExit')}")
     base = Path(env["APPDATA"]) if key in ("firefox", "librewolf", "zen", "opera") else Path(env["LOCALAPPDATA"])
@@ -278,7 +280,7 @@ def discovered(binary, env):
     return json.loads(output)
 
 
-def browser_id_for(case, os_name, identity, found):
+def browser_id_for(case, os_name, identity, found, program):
     if os_name == "macos":
         return identity
     candidates = [browser["id"] for browser in found if identity in browser["id"].lower()]
@@ -286,6 +288,10 @@ def browser_id_for(case, os_name, identity, found):
     if identity in ("chrome", "edge", "opera", "firefox"):
         candidates = [ident for ident in candidates if not any(
             suffix in ident for suffix in ("beta", "dev", "sxs", "canary", "nightly", "esr", "gx"))]
+    by_executable = [browser["id"] for browser in found
+                     if str(program).casefold() in
+                     browser.get("install", {}).get("native", {}).get("exec", "").casefold()]
+    candidates = [ident for ident in candidates if ident in by_executable] or by_executable
     assert len(candidates) == 1, f"registry identity {identity}: {candidates}"
     return candidates[0]
 
@@ -326,23 +332,68 @@ def main_pids(program, profile_path):
     return result
 
 
-def windows_chromium_diagnostics(case, program, root, profiles, env, url, command):
-    def recent_urls(directory):
-        history = directory / "History"
-        if not history.is_file():
-            return []
-        with tempfile.TemporaryDirectory() as copy_dir:
-            snapshot = Path(copy_dir) / "History"
-            shutil.copy2(history, snapshot)
+def recent_chromium_urls(directory):
+    history = directory / "History"
+    if not history.is_file():
+        return []
+    with tempfile.TemporaryDirectory() as copy_dir:
+        snapshot = Path(copy_dir) / "History"
+        try:
+            for suffix in ("", "-wal", "-shm"):
+                source = Path(str(history) + suffix)
+                if source.is_file():
+                    shutil.copy2(source, Path(str(snapshot) + suffix))
             with sqlite3.connect(f"file:{snapshot.as_posix()}?mode=ro", uri=True) as db:
                 return [row[0] for row in db.execute(
                     "SELECT url FROM urls ORDER BY last_visit_time DESC LIMIT 8")]
+        except (OSError, sqlite3.Error) as error:
+            return [f"snapshot unavailable: {error}"]
 
+
+def mac_chromium_diagnostics(case, program, root, profiles, env, url, command):
+    app = str(Path(program).parents[2])
+    selected = case["landing"]
+    print(f"MAC-DIAG {case['browser']} Linh command: {command!r}; "
+          f"First Run={(root / 'First Run').is_file()}", file=sys.stderr, flush=True)
+    for ident, directory in profiles.items():
+        print(f"MAC-DIAG {case['browser']} {ident}: recent URLs "
+              f"{recent_chromium_urls(directory)!r}", file=sys.stderr, flush=True)
+    stop_program_processes(program)
+    for label, flags in (
+        ("no-single", []),
+        ("no-first-run", ["--no-first-run", "--no-default-browser-check"]),
+        ("explicit-user-data", [f"--user-data-dir={root}", "--no-first-run",
+                                "--no-default-browser-check"]),
+    ):
+        control_url = url + "-diagnostic-" + label
+        path = "/" + control_url.rsplit("/", 1)[-1]
+        HitHandler.hits.discard(path)
+        args = ["/usr/bin/open", "-n", "-a", app, "--args", *flags,
+                f"--profile-directory={selected}", control_url]
+        try:
+            result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=15)
+            exit_status = result.returncode
+        except subprocess.TimeoutExpired:
+            exit_status = "timeout"
+        try:
+            wait_until(lambda: path in HitHandler.hits, 15, f"{label} direct hit")
+            hit = True
+        except AssertionError:
+            hit = False
+        print(f"MAC-DIAG {case['browser']} direct {label}: open={exit_status} "
+              f"hit={hit} target_history="
+              f"{history_has(profiles[selected], 'chromium', control_url)}",
+              file=sys.stderr, flush=True)
+        stop_program_processes(program)
+
+
+def windows_chromium_diagnostics(case, program, root, profiles, env, url, command):
     real_root = Path(os.environ["LOCALAPPDATA"]) / WIN[case["browser"]][1]
     print(f"WIN-DIAG {case['browser']} Linh command: {command!r}", file=sys.stderr, flush=True)
     for label, catalog in (("test", root), ("runner", real_root)):
         print(f"WIN-DIAG {case['browser']} {label} root={catalog} "
-              f"Local State exists={(catalog / 'Local State').is_file()}",
+              f"Local State exists={(catalog / 'Local State').is_file()} "
+              f"First Run exists={(catalog / 'First Run').is_file()}",
               file=sys.stderr, flush=True)
         for ident in ("Default", *profiles):
             directory = catalog / ident
@@ -352,7 +403,7 @@ def windows_chromium_diagnostics(case, program, root, profiles, env, url, comman
                   file=sys.stderr, flush=True)
             if directory.is_dir():
                 print(f"WIN-DIAG {case['browser']} {label}/{ident} recent URLs: "
-                      f"{recent_urls(directory)!r}", file=sys.stderr, flush=True)
+                      f"{recent_chromium_urls(directory)!r}", file=sys.stderr, flush=True)
 
     selected = case["landing"]
     controls = (
@@ -421,7 +472,7 @@ def exercise(case, binary, os_name):
         profiles = (chromium_profiles if family == "chromium" else firefox_profiles)(
             case, program, root, env, home)
         found = discovered(binary, env)
-        browser_id = browser_id_for(case, os_name, identity, found)
+        browser_id = browser_id_for(case, os_name, identity, found, program)
         browser = next((item for item in found if item["id"] == browser_id), None)
         assert browser is not None, f"Linh did not discover {browser_id}"
         expected = [(target_id(family, profiles[p["id"]], p["id"]), p["name"]) for p in case["profiles"]]
@@ -494,6 +545,13 @@ def exercise(case, binary, os_name):
             assert "already running" not in errors.lower(), f"Firefox already-running error: {errors[-400:]}"
         return "pass", ""
     except AssertionError as error:
+        if (os_name == "macos" and case["browser"] == "chrome-stable"
+                and "HTTP hit" in str(error) and "profiles" in locals() and "command" in locals()):
+            try:
+                mac_chromium_diagnostics(case, program, root, profiles, env, url, command)
+            except Exception as diagnostic_error:
+                print(f"MAC-DIAG {case['browser']} failed: {diagnostic_error}",
+                      file=sys.stderr, flush=True)
         if (os_name == "windows" and info is not None and info[3] == "chromium"
                 and "HTTP hit" in str(error) and "profiles" in locals() and "command" in locals()):
             try:

@@ -144,7 +144,11 @@ pub fn build_launch_command_with_profile_running(
         parse_registry_command(exec).ok_or("invalid Windows registry command")?;
     let mut args = Vec::new();
     for arg in source_args {
+        // Some registry URL handlers (Opera) put `--` before `%1`.
+        // Keeping it would turn our selected-profile switch into a positional
+        // argument, so the URL would open in Default instead.
         if matches!(arg.as_str(), "%1" | "%L" | "%l" | "%u" | "%U")
+            || arg == "--"
             || arg.eq_ignore_ascii_case("--single-argument")
             || (browser.family == BrowserFamily::Firefox
                 && ["-osint", "-url", "-private-window"]
@@ -315,7 +319,7 @@ mod tests {
         let browser = browser(
             "Opera Stable",
             BrowserFamily::Chromium,
-            r#""C:\Program Files\Opera\opera.exe" "%1""#,
+            r#""C:\Program Files\Opera\opera.exe" -noautoupdate -- "%1""#,
         );
         let target = Target {
             browser: browser.id.clone(),
@@ -326,6 +330,7 @@ mod tests {
         assert_eq!(
             command.args,
             [
+                "-noautoupdate",
                 "--profile-directory=Profile 1",
                 "--single-argument",
                 "https://example.com"
