@@ -53,7 +53,8 @@ WIN = {
 
 
 def process_command(command, env, timeout=60):
-    result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=timeout)
+    result = subprocess.run(command, env=env, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=timeout)
     if result.returncode:
         raise RuntimeError(f"{command[0]} exited {result.returncode}: {result.stderr[-800:]}")
     return result.stdout
@@ -93,17 +94,55 @@ def stop_home_processes(home):
             pass
 
 
+def stop_program_processes(program):
+    executable = str(Path(program).resolve()).lower()
+    matched = []
+    for proc in psutil.process_iter(["exe"]):
+        try:
+            if proc.info["exe"] and str(Path(proc.info["exe"]).resolve()).lower() == executable:
+                proc.terminate()
+                matched.append(proc)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            pass
+    _, alive = psutil.wait_procs(matched, timeout=5)
+    for proc in alive:
+        try:
+            proc.kill()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    psutil.wait_procs(alive, timeout=5)
+
+
+def mount_mac_directory(real_home, scratch, relative, mounts):
+    destination = real_home / relative
+    target = scratch / relative
+    backup = scratch / "original" / relative
+    target.mkdir(parents=True)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists() or destination.is_symlink():
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        destination.rename(backup)
+    destination.symlink_to(target, target_is_directory=True)
+    mounts.append((destination, backup))
+    return destination
+
+
 def setup(case, os_name):
     home = Path(tempfile.mkdtemp(prefix=f"linh-e2e-{case['browser']}-")).resolve()
     env = os.environ.copy()
-    env["HOME"] = str(home)
+    mounts = []
     if os_name == "macos":
-        env["CFFIXED_USER_HOME"] = str(home)
-        config = home / "Library/Application Support/Linh"
-        state = home / "Library/Logs/Linh"
-        process_command(["launchctl", "setenv", "HOME", str(home)], env)
-        process_command(["launchctl", "setenv", "CFFIXED_USER_HOME", str(home)], env)
+        # LaunchServices runs apps in the runner's GUI user session. Changing
+        # launchd's HOME prevents open(1) from completing on hosted macOS.
+        # Mount only the catalogs and Linh directories into that disposable
+        # user's home, restoring anything that was there after each case.
+        real_home = Path(os.environ["HOME"]).resolve()
+        support = "Library/Application Support"
+        mount_mac_directory(real_home, home, f"{support}/{MAC[case['browser']][3]}", mounts)
+        config = mount_mac_directory(real_home, home, f"{support}/Linh", mounts)
+        state = mount_mac_directory(real_home, home, "Library/Logs/Linh", mounts)
     else:
+        env["HOME"] = str(home)
         env["USERPROFILE"] = str(home)
         env["APPDATA"] = str(home / "AppData/Roaming")
         env["LOCALAPPDATA"] = str(home / "AppData/Local")
@@ -111,7 +150,7 @@ def setup(case, os_name):
         state = Path(env["LOCALAPPDATA"]) / "Linh"
     config.mkdir(parents=True)
     state.mkdir(parents=True)
-    return home, env, config, state
+    return home, env, config, state, mounts
 
 
 def browser_info(case, os_name, home, env):
@@ -129,10 +168,13 @@ def browser_info(case, os_name, home, env):
         program = app / "Contents/MacOS" / exe_name
         if not program.is_file():
             return None, "browser executable unavailable"
-        root = home / "Library/Application Support" / subdir
+        root = Path(env["HOME"]) / "Library/Application Support" / subdir
         return (str(program), browser_id, root, family), ""
     exe_subdir, root_subdir, identity, family = WIN[key]
-    bases = [Path(env["LOCALAPPDATA"]), Path(os.environ.get("PROGRAMFILES", "C:/Program Files")),
+    # Per-user installers use the runner account's real LocalAppData for the
+    # executable even though browser profile data lives under the test home.
+    bases = [Path(env["LOCALAPPDATA"]), Path(os.environ["LOCALAPPDATA"]),
+             Path(os.environ.get("PROGRAMFILES", "C:/Program Files")),
              Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)"))]
     program = next((base / exe_subdir for base in bases if (base / exe_subdir).is_file()), None)
     if program is None:
@@ -182,7 +224,8 @@ def firefox_profiles(case, program, root, env, home):
         # The fixture was created by the real Firefox selectable-profile service.
         fixture = Path("tests/e2e/fixtures/firefox-group")
         root.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(fixture, root, ignore=shutil.ignore_patterns("capture.json"))
+        shutil.copytree(fixture, root, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("capture.json"))
         metadata = json.loads((fixture / "capture.json").read_text(encoding="utf-8"))
         return {p["path"]: root / p["path"] for p in metadata["profiles"]}
     paths = {}
@@ -217,7 +260,14 @@ def browser_id_for(case, os_name, identity, found):
 
 
 def target_id(family, path, ident):
-    return ident if family == "chromium" else "firefox-path:" + str(path.resolve())
+    if family == "chromium":
+        return ident
+    resolved = str(path.resolve())
+    # Rust's std::fs::canonicalize returns Windows verbatim paths. The
+    # discovered ID is the contract the config must route with.
+    if os.name == "nt" and not resolved.startswith("\\\\?\\"):
+        resolved = "\\\\?\\" + resolved
+    return "firefox-path:" + resolved
 
 
 def write_config(case, config, browser_id, token, profiles, family):
@@ -249,7 +299,7 @@ def exercise(case, binary, os_name):
     if case.get("provision") == "both-roots":
         return "skip", "Linux-only legacy/XDG catalog precedence has no native equivalent"
     info, unavailable = None, ""
-    home, env, config, state = setup(case, os_name)
+    home, env, config, state, mounts = setup(case, os_name)
     routed = running = None
     route_log = home / "linh.stderr"
     browser_log = home / "browser.stderr"
@@ -266,7 +316,7 @@ def exercise(case, binary, os_name):
         assert browser is not None, f"Linh did not discover {browser_id}"
         expected = [(target_id(family, profiles[p["id"]], p["id"]), p["name"]) for p in case["profiles"]]
         actual = [(p["id"], p["display_name"]) for p in browser["profiles"]]
-        assert actual == expected, f"discovery: expected {expected}, got {actual}"
+        assert actual == expected, f"discovery: expected {ascii(expected)}, got {ascii(actual)}"
         token = f"{os_name}-{case['browser']}-{case['name']}"
         path = "/" + token
         url = f"http://127.0.0.1:{PORT}{path}"
@@ -332,16 +382,24 @@ def exercise(case, binary, os_name):
         kill_process(running)
         stop_home_processes(home)
         if os_name == "macos":
-            for key in ("HOME", "CFFIXED_USER_HOME"):
-                subprocess.run(["launchctl", "unsetenv", key], capture_output=True)
+            if info is not None:
+                stop_program_processes(info[0])
+            for destination, backup in reversed(mounts):
+                destination.unlink(missing_ok=True)
+                if backup.exists() or backup.is_symlink():
+                    backup.rename(destination)
         shutil.rmtree(home, ignore_errors=True)
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", required=True)
     parser.add_argument("--os", required=True, choices=("macos", "windows"))
     args = parser.parse_args()
+    if args.os == "macos" and os.environ.get("GITHUB_ACTIONS") != "true":
+        raise SystemExit("macOS profile mounts require a disposable GitHub-hosted runner")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), HitHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
