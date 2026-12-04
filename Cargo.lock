@@ -2166,7 +2166,7 @@ dependencies = [
 
 [[package]]
 name = "linh"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -2198,7 +2198,7 @@ dependencies = [
 
 [[package]]
 name = "linh-core"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "rusqlite",
  "serde",

@@ -42,6 +42,9 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.8" date="2026-12-04">
+      <description><p>Shortens long incoming links in the picker while keeping the full host visible; press Space or use the button to show the full link.</p></description>
+    </release>
     <release version="0.4.7" date="2026-12-01">
       <description><p>Adds browser profile support for Firefox, LibreWolf, Zen, and the full Chromium family (including profile groups and opening a profile that is already running), plus Flatpak read access to browser profile folders.</p></description>
     </release>
