@@ -75,8 +75,13 @@ p { margin-top: .5rem; }
 }
 .prompt-incoming { background: var(--panel-bg); color: var(--panel-ink); padding: 20px 24px; display: flex; flex-direction: column; gap: 8px; }
 .prompt-incoming .eyebrow { color: var(--panel-faint); }
-.prompt-host { font: 700 20px/1.1 var(--font-display); letter-spacing: -.3px; color: var(--panel-ink); margin: 0; overflow-wrap: anywhere; }
+.prompt-host { font: 700 20px/1.1 var(--font-display); letter-spacing: -.3px; color: var(--panel-ink); margin: 0; overflow-wrap: break-word; }
+.prompt-host--invalid { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .prompt-url { font: 400 12px/1.4 var(--font-mono); color: var(--panel-faint); overflow-wrap: anywhere; }
+.prompt-url--collapsed { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.prompt-url-badge { display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: 3px; background: var(--panel-line); color: var(--panel-text-bright); white-space: nowrap; }
+.prompt-link-toggle { align-self: flex-start; border: 0; padding: 0; background: transparent; color: var(--panel-accent); font: 400 11px/1.3 var(--font-mono); }
+.prompt-link-toggle:hover { text-decoration: underline; }
 .prompt-body { padding: 0 24px; }
 .prompt-empty, .prompt-loading { padding: 20px 24px; color: var(--muted); }
 /* Per picker.html: this wrapper keeps the card's full 24px horizontal
@@ -108,7 +113,7 @@ p { margin-top: .5rem; }
   font: 400 12px/1 var(--font-mono);
 }
 .prompt-choices button:hover kbd, .prompt-choices button.selected kbd { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.prompt-shortcuts { display: flex; flex-wrap: wrap; gap: 18px; padding: 16px 24px 20px; font: 400 11px/1 var(--font-mono); color: var(--faint); margin: 0; }
+.prompt-shortcuts { display: flex; flex-wrap: wrap; gap: 8px; padding: 16px 24px 20px; font: 400 11px/1 var(--font-mono); color: var(--faint); margin: 0; white-space: nowrap; }
 
 /* ---------- Settings ---------- */
 .settings-page, .settings-page body, .settings-page #root { height: 100%; overflow: hidden; }

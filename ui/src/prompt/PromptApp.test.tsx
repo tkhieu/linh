@@ -57,6 +57,86 @@ beforeEach(() => {
 })
 
 describe('PromptApp', () => {
+  it('collapses a long link, exposes the full URL, and remeasures on Space toggles', async () => {
+    const longUrl = `https://tenant.sharepoint.com/:x:/s/SmartDev-Sales/${'a'.repeat(90)}055Ndkg?${Array.from({ length: 14 }, (_, index) => `p${index}=value`).join('&')}#section`
+    api.getPromptUrl.mockResolvedValue(longUrl)
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      if (this.matches('.prompt-choices')) return this.children.length * 60
+      if (this.matches('.prompt')) return 240 + this.querySelectorAll('.prompt-choices li').length * 60 + (this.querySelector('.prompt-link-toggle[aria-expanded=true]') ? 120 : 0)
+      return 0
+    })
+    render(<PromptApp />)
+    const choice = await screen.findByRole('button', { name: /Google Chrome — Work/ })
+    const toggle = screen.getByRole('button', { name: 'Show full link' })
+    expect(document.querySelector('.prompt-host')).toHaveTextContent('tenant.sharepoint.com')
+    expect(document.querySelectorAll('.prompt-host wbr')).toHaveLength(2)
+    expect(document.querySelector('.prompt-url')).toHaveAttribute('title', longUrl)
+    expect(document.querySelector('.prompt-url > span[aria-hidden=true]')).toHaveTextContent(/….*\+14 params · # fragment/)
+    expect([...document.querySelectorAll('.prompt-incoming .sr-only')].map((element) => element.textContent)).toEqual([`Full link: ${longUrl}`])
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await waitFor(() => expect(tauriWindow.setSize).toHaveBeenCalledWith({ width: 420, height: 300 }))
+
+    choice.focus()
+    const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+    act(() => { choice.dispatchEvent(space) })
+    expect(space.defaultPrevented).toBe(true)
+    expect(api.promptChoose).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Hide full link' })).toHaveAttribute('aria-expanded', 'true')
+    expect(document.querySelector('.prompt-url > span[aria-hidden=true]')).toHaveTextContent(longUrl)
+    await waitFor(() => expect(tauriWindow.setSize).toHaveBeenCalledWith({ width: 420, height: 420 }))
+
+    fireEvent.keyDown(choice, { key: ' ', repeat: true })
+    expect(screen.getByRole('button', { name: 'Hide full link' })).toBeInTheDocument()
+    fireEvent.keyDown(choice, { key: ' ' })
+    expect(screen.getByRole('button', { name: 'Show full link' })).toBeInTheDocument()
+    expect(api.promptChoose).not.toHaveBeenCalled()
+    await waitFor(() => expect(tauriWindow.setSize.mock.calls.at(-1)?.[0]).toEqual({ width: 420, height: 300 }))
+  })
+
+  it('ignores modified Space, toggles by click without choosing, and resets on a new URL', async () => {
+    const longUrl = `https://example.com/${'a'.repeat(90)}?a=1`
+    api.getPromptUrl.mockResolvedValue(longUrl)
+    render(<PromptApp />)
+    await screen.findByRole('button', { name: /Google Chrome — Work/ })
+
+    for (const modifier of ['shiftKey', 'ctrlKey', 'altKey', 'metaKey'] as const) {
+      fireEvent.keyDown(document, { key: ' ', [modifier]: true })
+      expect(screen.getByRole('button', { name: 'Show full link' })).toHaveAttribute('aria-expanded', 'false')
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Show full link' }))
+    expect(screen.getByRole('button', { name: 'Hide full link' })).toHaveAttribute('aria-expanded', 'true')
+    expect(api.promptChoose).not.toHaveBeenCalled()
+
+    emit('prompt-url-changed', 'https://example.com/next?b=2')
+    await screen.findByText('/next')
+    expect(screen.getByRole('button', { name: 'Show full link' })).toHaveAttribute('aria-expanded', 'false')
+    expect(document.querySelector('.prompt-url > span[aria-hidden=true]')).toHaveTextContent('+1 param')
+  })
+
+  it('announces the full URL exactly once when expanded, invalid, or pathless', async () => {
+    const longUrl = 'https://example.com/path?a=1'
+    api.getPromptUrl.mockResolvedValue(longUrl)
+    render(<PromptApp />)
+    await screen.findByRole('button', { name: /Google Chrome — Work/ })
+    const announcements = () => [...document.querySelectorAll('.prompt-incoming .sr-only')].map((element) => element.textContent)
+    expect(announcements()).toEqual([`Full link: ${longUrl}`])
+    expect(screen.getAllByRole('paragraph', { name: longUrl })).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show full link' }))
+    expect(announcements()).toEqual([`Full link: ${longUrl}`])
+    expect(screen.getAllByRole('paragraph', { name: longUrl })).toHaveLength(1)
+
+    act(() => emit('prompt-url-changed', 'not a URL'))
+    expect(announcements()).toEqual(['Full link: not a URL'])
+    expect(screen.getAllByRole('paragraph', { name: 'not a URL' })).toHaveLength(1)
+    expect(document.querySelector('.prompt-host')).toHaveClass('prompt-host--invalid')
+
+    act(() => emit('prompt-url-changed', 'https://example.com/'))
+    expect(announcements()).toEqual(['Full link: https://example.com/'])
+    expect(screen.getAllByRole('paragraph', { name: 'https://example.com/' })).toHaveLength(1)
+    expect(document.querySelector('.prompt-url')).not.toBeInTheDocument()
+  })
+
   it('resizes after targets load and after a prompt URL refresh', async () => {
     render(<PromptApp />)
     await screen.findByRole('button', { name: /Google Chrome — Work/ })
@@ -77,7 +157,7 @@ describe('PromptApp', () => {
     // async load has fully landed before the keydown fires below —
     // otherwise the keydown can race ahead of `choices` being set.
     await screen.findByRole('button', { name: /Google Chrome — Work/ })
-    expect(screen.getByText('https://meet.google.com/abc')).toBeInTheDocument()
+    expect(screen.getByText('/abc')).toBeInTheDocument()
     expect(screen.queryByText('Firefox')).not.toBeInTheDocument()
     fireEvent.keyDown(document, { key: '1' })
     await waitFor(() => expect(api.promptChoose).toHaveBeenCalledWith(work))
@@ -102,14 +182,14 @@ describe('PromptApp', () => {
     // arrives, so resetting to 0 is actually observable.
     fireEvent.keyDown(document, { key: 'ArrowDown' })
     fireEvent.keyDown(document, { key: 'ArrowDown' })
-    await waitFor(() => expect(screen.getAllByRole('button')[2]).toHaveClass('selected'))
+    await waitFor(() => expect(document.querySelectorAll('.prompt-choices button')[2]).toHaveClass('selected'))
 
     expect(tauriEvent.listen).toHaveBeenCalledWith('prompt-url-changed', expect.any(Function))
     emit('prompt-url-changed', 'https://example.com/new')
 
-    await screen.findByText('https://example.com/new')
-    expect(screen.queryByText('https://meet.google.com/abc')).not.toBeInTheDocument()
-    await waitFor(() => expect(screen.getAllByRole('button')[0]).toHaveClass('selected'))
+    await screen.findByText('/new')
+    expect(document.querySelector('.prompt-url')).toHaveAttribute('title', 'https://example.com/new')
+    await waitFor(() => expect(document.querySelectorAll('.prompt-choices button')[0]).toHaveClass('selected'))
 
     fireEvent.keyDown(document, { key: 'Enter' })
     await waitFor(() => expect(api.promptChoose).toHaveBeenCalledWith({ browser: 'chrome', private: false }))
@@ -127,7 +207,7 @@ describe('PromptApp', () => {
     // The event fires while the initial getPromptUrl() call is still
     // pending.
     emit('prompt-url-changed', 'https://example.com/new')
-    await screen.findByText('https://example.com/new')
+    await screen.findByText('/new')
 
     // The initial load now resolves with a different, stale URL.
     resolveInitialUrl?.('https://meet.google.com/abc')
@@ -136,8 +216,7 @@ describe('PromptApp', () => {
     // target list, so a target button appearing proves it ran) before
     // asserting the stale URL never took over.
     await screen.findByRole('button', { name: /Firefox \(Private\)/ })
-    expect(screen.getByText('https://example.com/new')).toBeInTheDocument()
-    expect(screen.queryByText('https://meet.google.com/abc')).not.toBeInTheDocument()
+    expect(document.querySelector('.prompt-url')).toHaveAttribute('title', 'https://example.com/new')
   })
 
   it('ignores a stale target refresh that resolves after a newer one', async () => {
@@ -153,7 +232,7 @@ describe('PromptApp', () => {
       .mockResolvedValueOnce([firefox])
 
     render(<PromptApp />)
-    await screen.findByText('https://meet.google.com/abc')
+    await screen.findByText('/abc')
 
     // The event triggers a second, newer refresh that resolves right away.
     // (Exact text match: "Firefox" must not also match "Firefox (Private)".)
@@ -198,7 +277,7 @@ describe('PromptApp', () => {
 
   it('cancels with Escape', async () => {
     render(<PromptApp />)
-    await screen.findByText('https://meet.google.com/abc')
+    await screen.findByText('/abc')
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(api.promptCancel).toHaveBeenCalledOnce())
   })
@@ -217,9 +296,10 @@ describe('PromptApp', () => {
     api.getIcon.mockImplementation((icon: string) => Promise.resolve(icon === 'chrome-icon' ? 'data:image/png;base64,aGVsbG8=' : null))
     render(<PromptApp />)
     await screen.findByRole('button', { name: /Firefox \(Private\)/ })
-    expect(screen.getByText('meet.google.com')).toBeInTheDocument()
-    expect(screen.getByText('https://meet.google.com/abc').parentElement).toHaveAttribute('title', 'https://meet.google.com/abc')
+    expect(document.querySelector('.prompt-host > span[aria-hidden=true]')).toHaveTextContent('meet.google.com')
+    expect(document.querySelector('.prompt-url')).toHaveAttribute('title', 'https://meet.google.com/abc')
     expect(screen.getByText('1–9 open')).toBeInTheDocument()
+    expect(screen.getByText('space full link')).toBeInTheDocument()
     await waitFor(() => expect(document.querySelectorAll('.prompt img.browser-icon')).toHaveLength(4))
     expect(document.querySelectorAll('.prompt .browser-icon-placeholder')).toHaveLength(2)
     expect(api.getIcon).toHaveBeenCalledTimes(2)
@@ -244,6 +324,6 @@ describe('PromptApp', () => {
     await screen.findByRole('button', { name: /Google Chrome/ })
     expect(screen.queryByRole('button', { name: /Work/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Private/ })).not.toBeInTheDocument()
-    expect(screen.getAllByRole('button')).toHaveLength(2)
+    expect(document.querySelectorAll('.prompt-choices button')).toHaveLength(2)
   })
 })
