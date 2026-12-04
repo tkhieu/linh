@@ -6,10 +6,7 @@ import type { BrowserTarget } from '../targets'
 import { deriveTargets, visibleTargets } from '../targets'
 import { BrowserIcon } from '../BrowserIcon'
 import { promptSize } from './size'
-
-function urlHost(url: string): string {
-  try { return new URL(url).host } catch { return url }
-}
+import { urlDisplay } from './url-display'
 
 export function PromptApp() {
   const [url, setUrl] = useState<string | null | undefined>(undefined)
@@ -18,9 +15,11 @@ export function PromptApp() {
   const [selected, setSelected] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [expanded, setExpanded] = useState(false)
   const mainRef = useRef<HTMLElement>(null)
   const listRef = useRef<HTMLOListElement>(null)
   const choices = targets
+  const display = url ? urlDisplay(url) : null
   // Set once a prompt-url-changed event has applied, so the initial
   // getPromptUrl() result — which can resolve *after* a newer event,
   // since it races the event listener's own async setup — never
@@ -58,7 +57,7 @@ export function PromptApp() {
       }
     })()
     return () => { active = false }
-  }, [url, targets, targetsLoaded, error])
+  }, [url, targets, targetsLoaded, error, expanded])
 
   useEffect(() => {
     let mounted = true
@@ -99,6 +98,7 @@ export function PromptApp() {
         if (!mounted) return
         urlSetByEventRef.current = true
         setUrl(event.payload)
+        setExpanded(false)
         setSelected(0)
         setError('')
         mainRef.current?.focus()
@@ -171,7 +171,10 @@ export function PromptApp() {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       const { url, choices, selected, choose, cancel } = latestRef.current
-      if (event.key === 'Escape') {
+      if (url && event.key === ' ' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+        event.preventDefault()
+        if (!event.repeat) setExpanded((current) => !current)
+      } else if (event.key === 'Escape') {
         event.preventDefault()
         void cancel()
       } else if (url && choices.length) {
@@ -199,8 +202,20 @@ export function PromptApp() {
       {url && <>
         <div className="prompt-incoming">
           <p className="eyebrow">Incoming link</p>
-          <p className="prompt-host">{urlHost(url)}</p>
-          <p className="prompt-url" title={url}><span>{url}</span></p>
+          <p className={`prompt-host${display?.valid ? '' : ' prompt-host--invalid'}`} title={url}>
+            <span aria-hidden="true">{display?.valid
+              ? display.host.split('.').map((label, index, labels) => <span key={index}>{label}{index < labels.length - 1 && <>.<wbr /></>}</span>)
+              : url}</span>
+            <span className="sr-only">Full link: {url}</span>
+          </p>
+          {(expanded || !display?.valid || display.path || display.badge) &&
+            <p className={`prompt-url${expanded ? '' : ' prompt-url--collapsed'}`} title={url}>
+              <span aria-hidden="true">{expanded || !display?.valid ? url : <>{display.path}{display.badge && <span className="prompt-url-badge">{display.badge}</span>}</>}</span>
+              <span className="sr-only">Full link: {url}</span>
+            </p>}
+          <button type="button" className="prompt-link-toggle" aria-expanded={expanded} onClick={() => setExpanded((current) => !current)}>
+            {expanded ? 'Hide full link' : 'Show full link'}
+          </button>
         </div>
         {choices.length === 0
           ? <p className="prompt-empty">No browser targets are available.</p>
@@ -225,7 +240,7 @@ export function PromptApp() {
           </div>}
       </>}
       {error && <p role="alert" className="error">{error}</p>}
-      <p className="hint prompt-shortcuts"><span>1–9 open</span><span>↑↓ select</span><span>↵ open</span><span>esc cancel</span></p>
+      <p className="hint prompt-shortcuts"><span>1–9 open</span><span>↑↓ select</span><span>↵ open</span><span>esc cancel</span><span>space full link</span></p>
     </main>
   )
 }
