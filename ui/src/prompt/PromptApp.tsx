@@ -171,7 +171,7 @@ export function PromptApp() {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       const { url, choices, selected, choose, cancel } = latestRef.current
-      if (url && event.key === ' ' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      if (url && event.key === ' ' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
         event.preventDefault()
         if (!event.repeat) setExpanded((current) => !current)
       } else if (event.key === 'Escape') {
@@ -209,9 +209,8 @@ export function PromptApp() {
             <span className="sr-only">Full link: {url}</span>
           </p>
           {(expanded || !display?.valid || display.path || display.badge) &&
-            <p className={`prompt-url${expanded ? '' : ' prompt-url--collapsed'}`} title={url}>
+            <p className={`prompt-url${expanded ? '' : ' prompt-url--collapsed'}`} title={url} aria-hidden="true">
               <span aria-hidden="true">{expanded || !display?.valid ? url : <>{display.path}{display.badge && <span className="prompt-url-badge">{display.badge}</span>}</>}</span>
-              <span className="sr-only">Full link: {url}</span>
             </p>}
           <button type="button" className="prompt-link-toggle" aria-expanded={expanded} onClick={() => setExpanded((current) => !current)}>
             {expanded ? 'Hide full link' : 'Show full link'}

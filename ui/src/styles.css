@@ -113,7 +113,7 @@ p { margin-top: .5rem; }
   font: 400 12px/1 var(--font-mono);
 }
 .prompt-choices button:hover kbd, .prompt-choices button.selected kbd { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.prompt-shortcuts { display: flex; flex-wrap: nowrap; gap: 8px; padding: 16px 24px 20px; font: 400 11px/1 var(--font-mono); color: var(--faint); margin: 0; white-space: nowrap; }
+.prompt-shortcuts { display: flex; flex-wrap: wrap; gap: 8px; padding: 16px 24px 20px; font: 400 11px/1 var(--font-mono); color: var(--faint); margin: 0; white-space: nowrap; }
 
 /* ---------- Settings ---------- */
 .settings-page, .settings-page body, .settings-page #root { height: 100%; overflow: hidden; }

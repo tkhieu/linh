@@ -21,6 +21,29 @@ describe('urlDisplay', () => {
     expect(urlDisplay('https://example.com/p?a=1&a=2&b=3#section').badge).toBe('+3 params · # fragment')
   })
 
+  it('uses the actual host after userinfo without showing the userinfo as a host', () => {
+    const display = urlDisplay('https://good.com@evil.com/x')
+    expect(display.host).toBe('evil.com')
+    expect(`${display.host}${display.path}${display.badge}`).not.toContain('good.com')
+  })
+
+  it('omits badges for empty trailing query and fragment delimiters', () => {
+    expect(urlDisplay('https://example.com/p?').badge).toBe('')
+    expect(urlDisplay('https://example.com/p#').badge).toBe('')
+  })
+
+  it('keeps a path at the budget and truncates one character past it', () => {
+    const atBudget = `/${'a'.repeat(PATH_DISPLAY_BUDGET - 1)}`
+    const overBudget = `${atBudget}b`
+    expect(urlDisplay(`https://example.com${atBudget}`).path).toBe(atBudget)
+    expect(urlDisplay(`https://example.com${overBudget}`).path).toHaveLength(PATH_DISPLAY_BUDGET)
+    expect(urlDisplay(`https://example.com${overBudget}`).path).toContain('…')
+  })
+
+  it('keeps percent-encoded path characters as the URL parser emits them', () => {
+    expect(urlDisplay('https://example.com/a%2Fb%20c').path).toBe('/a%2Fb%20c')
+  })
+
   it('shows a singular query count', () => {
     expect(urlDisplay('https://example.com/p?a=1').badge).toBe('+1 param')
   })
@@ -39,6 +62,11 @@ describe('urlDisplay', () => {
 
   it('falls back to the raw string for an invalid URL', () => {
     expect(urlDisplay('not a URL')).toEqual({ host: 'not a URL', path: 'not a URL', badge: '', valid: false })
+  })
+
+  it('falls back to raw text when a non-http URL has no host', () => {
+    const raw = 'mailto:person@example.com'
+    expect(urlDisplay(raw)).toEqual({ host: raw, path: raw, badge: '', valid: false })
   })
 
   it('never truncates even a very long single host label', () => {

@@ -72,7 +72,7 @@ describe('PromptApp', () => {
     expect(document.querySelectorAll('.prompt-host wbr')).toHaveLength(2)
     expect(document.querySelector('.prompt-url')).toHaveAttribute('title', longUrl)
     expect(document.querySelector('.prompt-url > span[aria-hidden=true]')).toHaveTextContent(/….*\+14 params · # fragment/)
-    expect(document.querySelector('.prompt-url .sr-only')).toHaveTextContent(longUrl)
+    expect([...document.querySelectorAll('.prompt-incoming .sr-only')].map((element) => element.textContent)).toEqual([`Full link: ${longUrl}`])
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     await waitFor(() => expect(tauriWindow.setSize).toHaveBeenCalledWith({ width: 420, height: 300 }))
 
@@ -99,7 +99,7 @@ describe('PromptApp', () => {
     render(<PromptApp />)
     await screen.findByRole('button', { name: /Google Chrome — Work/ })
 
-    for (const modifier of ['ctrlKey', 'altKey', 'metaKey'] as const) {
+    for (const modifier of ['shiftKey', 'ctrlKey', 'altKey', 'metaKey'] as const) {
       fireEvent.keyDown(document, { key: ' ', [modifier]: true })
       expect(screen.getByRole('button', { name: 'Show full link' })).toHaveAttribute('aria-expanded', 'false')
     }
@@ -111,6 +111,30 @@ describe('PromptApp', () => {
     await screen.findByText('/next')
     expect(screen.getByRole('button', { name: 'Show full link' })).toHaveAttribute('aria-expanded', 'false')
     expect(document.querySelector('.prompt-url > span[aria-hidden=true]')).toHaveTextContent('+1 param')
+  })
+
+  it('announces the full URL exactly once when expanded, invalid, or pathless', async () => {
+    const longUrl = 'https://example.com/path?a=1'
+    api.getPromptUrl.mockResolvedValue(longUrl)
+    render(<PromptApp />)
+    await screen.findByRole('button', { name: /Google Chrome — Work/ })
+    const announcements = () => [...document.querySelectorAll('.prompt-incoming .sr-only')].map((element) => element.textContent)
+    expect(announcements()).toEqual([`Full link: ${longUrl}`])
+    expect(screen.getAllByRole('paragraph', { name: longUrl })).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show full link' }))
+    expect(announcements()).toEqual([`Full link: ${longUrl}`])
+    expect(screen.getAllByRole('paragraph', { name: longUrl })).toHaveLength(1)
+
+    act(() => emit('prompt-url-changed', 'not a URL'))
+    expect(announcements()).toEqual(['Full link: not a URL'])
+    expect(screen.getAllByRole('paragraph', { name: 'not a URL' })).toHaveLength(1)
+    expect(document.querySelector('.prompt-host')).toHaveClass('prompt-host--invalid')
+
+    act(() => emit('prompt-url-changed', 'https://example.com/'))
+    expect(announcements()).toEqual(['Full link: https://example.com/'])
+    expect(screen.getAllByRole('paragraph', { name: 'https://example.com/' })).toHaveLength(1)
+    expect(document.querySelector('.prompt-url')).not.toBeInTheDocument()
   })
 
   it('resizes after targets load and after a prompt URL refresh', async () => {

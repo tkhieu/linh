@@ -8,8 +8,10 @@ export interface UrlDisplay {
 }
 
 export function urlDisplay(raw: string): UrlDisplay {
+  const fallback = { host: raw, path: raw, badge: '', valid: false }
   try {
     const parsed = new URL(raw)
+    if (!parsed.host) return fallback
     const pathname = parsed.pathname === '/' ? '' : parsed.pathname
     const path = pathname.length <= PATH_DISPLAY_BUDGET
       ? pathname
@@ -20,6 +22,6 @@ export function urlDisplay(raw: string): UrlDisplay {
 
     return { host: parsed.host, path, badge, valid: true }
   } catch {
-    return { host: raw, path: raw, badge: '', valid: false }
+    return fallback
   }
 }
