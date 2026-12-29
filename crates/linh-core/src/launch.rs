@@ -1054,15 +1054,20 @@ mod tests {
 
     #[test]
     fn file_field_codes_pass_one_decoded_path_argument() {
+        #[cfg(not(target_os = "windows"))]
+        let (url, expected) = (
+            "file:///tmp/Ti%E1%BA%BFng%20Vi%E1%BB%87t%20%23.html",
+            "/tmp/Tiếng Việt #.html",
+        );
+        #[cfg(target_os = "windows")]
+        let (url, expected) = (
+            "file:///C:/tmp/Ti%E1%BA%BFng%20Vi%E1%BB%87t%20%23.html",
+            r"C:\tmp\Tiếng Việt #.html",
+        );
         for code in ["%f", "%F"] {
             let browser = chromium_native(&format!("/usr/bin/app {code}"));
-            let command = build_launch_command(
-                &browser,
-                &plain_target(),
-                "file:///tmp/Ti%E1%BA%BFng%20Vi%E1%BB%87t%20%23.html",
-            )
-            .unwrap();
-            assert_eq!(command.args, vec!["/tmp/Tiếng Việt #.html"]);
+            let command = build_launch_command(&browser, &plain_target(), url).unwrap();
+            assert_eq!(command.args, vec![expected]);
         }
     }
 
