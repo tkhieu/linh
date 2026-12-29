@@ -11,7 +11,7 @@ describe('urlDisplay', () => {
     const display = urlDisplay('file:///tmp/Ca%CC%81%20Vi%E1%BB%87t%20report%E2%80%AEflh%E2%80%8B%0A%C2%9F.html')
     expect(display.host).toBe('Cá Việt report%E2%80%AEflh%E2%80%8B%0A%C2%9F.html')
     expect(display.path).toBe('/tmp/Cá Việt report%E2%80%AEflh%E2%80%8B%0A%C2%9F.html')
-    for (const control of ['%D8%9C', '%E2%80%8E', '%E2%80%8F', '%E2%80%AA', '%E2%80%AB', '%E2%80%AC', '%E2%80%AD', '%E2%80%AE', '%E2%81%A6', '%E2%81%A7', '%E2%81%A8', '%E2%81%A9', '%E2%80%A8', '%E2%80%A9', '%EF%BB%BF']) {
+    for (const control of ['%D8%9C', '%E2%80%8E', '%E2%80%8F', '%E2%80%AA', '%E2%80%AB', '%E2%80%AC', '%E2%80%AD', '%E2%80%AE', '%E2%81%A6', '%E2%81%A7', '%E2%81%A8', '%E2%81%A9', '%E2%80%A8', '%E2%80%A9', '%E2%81%A2', '%EF%B8%8F', '%EF%BB%BF']) {
       const shown = urlDisplay(`file:///tmp/x${control}.html`)
       expect(shown.host).toContain(control)
       expect(shown.path).toContain(control)

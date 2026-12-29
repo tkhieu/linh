@@ -7,7 +7,7 @@ export interface UrlDisplay {
   valid: boolean
 }
 
-const unsafeFileCharacter = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff]/u
+const unsafeFileCharacter = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u
 
 function safeFileSegment(segment: string): string {
   let decoded = segment
