@@ -116,10 +116,8 @@ fn routable_launches_to_dispatch(
 /// from `received_at`), or shows the settings window if there is none —
 /// creating it on demand (see [`settings_window::show_or_create`]) the
 /// first time it's needed. Only ever looks at the first routable URL in
-/// `args`, which is correct for every caller: argv (Linux/Windows) only
-/// ever carries one per launch, and macOS's own listener (see `setup`
-/// below) already splits a batched Apple Event into one single-URL call
-/// per URL before calling this.
+/// `args`. macOS's own listener (see `setup` below) splits a batched Apple
+/// Event into one single-URL call per URL before calling this.
 fn dispatch_launch(app: &AppHandle, state: &AppState, args: &[String], received_at: Instant) {
     let cwd = std::env::current_dir().unwrap_or_else(|_| Path::new("/").to_path_buf());
     match url_intake::select_launch(args, &cwd) {

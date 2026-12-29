@@ -69,6 +69,17 @@ describe('PromptApp', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show full link' }))
     expect(document.querySelector('.prompt-url')).toHaveTextContent(fileUrl)
   })
+  it('isolates a deceptive local filename and shows its controls as encoded bytes', async () => {
+    const fileUrl = 'file:///tmp/report%E2%80%AEflh.html'
+    api.getPromptUrl.mockResolvedValue(fileUrl)
+    render(<PromptApp />)
+    await screen.findByRole('button', { name: /Google Chrome — Work/ })
+    expect(document.querySelector('.prompt-host bdi')).toHaveAttribute('dir', 'auto')
+    expect(document.querySelector('.prompt-host bdi')).toHaveTextContent('report%E2%80%AEflh.html')
+    expect(document.querySelector('.prompt-url bdi')).toHaveAttribute('dir', 'auto')
+    expect(document.querySelector('.prompt-url bdi')).toHaveTextContent('/tmp/report%E2%80%AEflh.html')
+    expect(document.querySelector('.prompt-host')).toHaveAttribute('title', fileUrl)
+  })
   it('collapses a long link, exposes the full URL, and remeasures on Space toggles', async () => {
     const longUrl = `https://tenant.sharepoint.com/:x:/s/SmartDev-Sales/${'a'.repeat(90)}055Ndkg?${Array.from({ length: 14 }, (_, index) => `p${index}=value`).join('&')}#section`
     api.getPromptUrl.mockResolvedValue(longUrl)

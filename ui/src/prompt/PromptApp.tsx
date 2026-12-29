@@ -204,7 +204,7 @@ export function PromptApp() {
           <p className="eyebrow">Incoming link</p>
           <p className={`prompt-host${display?.valid ? '' : ' prompt-host--invalid'}`} title={url}>
             <span aria-hidden="true">{display?.valid && url.startsWith('file:')
-              ? display.host
+              ? <bdi dir="auto">{display.host}</bdi>
               : display?.valid
               ? display.host.split('.').map((label, index, labels) => <span key={index}>{label}{index < labels.length - 1 && <>.<wbr /></>}</span>)
               : url}</span>
@@ -212,7 +212,7 @@ export function PromptApp() {
           </p>
           {(expanded || !display?.valid || display.path || display.badge) &&
             <p className={`prompt-url${expanded ? '' : ' prompt-url--collapsed'}`} title={url} aria-hidden="true">
-              <span aria-hidden="true">{expanded || !display?.valid ? url : <>{display.path}{display.badge && <span className="prompt-url-badge">{display.badge}</span>}</>}</span>
+              <span aria-hidden="true">{expanded || !display?.valid ? url : <>{url.startsWith('file:') ? <bdi dir="auto">{display.path}</bdi> : display.path}{display.badge && <span className="prompt-url-badge">{display.badge}</span>}</>}</span>
             </p>}
           <button type="button" className="prompt-link-toggle" aria-expanded={expanded} onClick={() => setExpanded((current) => !current)}>
             {expanded ? 'Hide full link' : 'Show full link'}

@@ -47,18 +47,6 @@ fn validate_file(path: &Path) -> Result<(), String> {
     if !allowed_extension(&target) {
         return Err("resolved file type is not browser-viewable".into());
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = target
-            .metadata()
-            .map_err(|err| format!("cannot access file: {err}"))?
-            .permissions()
-            .mode();
-        if mode & 0o111 != 0 {
-            return Err("executable files are not browser documents".into());
-        }
-    }
     let mut signature = [0u8; 4];
     let read = std::fs::File::open(&target)
         .and_then(|mut file| file.read(&mut signature))
@@ -112,6 +100,10 @@ pub fn normalize_routable_url(arg: &str, cwd: &Path) -> Result<String, String> {
                 if url.path().starts_with("//") {
                     return Err("network file paths are not supported".into());
                 }
+                #[cfg(target_os = "windows")]
+                if url.path().to_ascii_lowercase().starts_with("/%5c%5c") {
+                    return Err("network file paths are not supported".into());
+                }
                 let path = url.to_file_path().map_err(|_| "invalid file URL")?;
                 validate_file(&path)?;
                 Ok(url.to_string())
@@ -147,13 +139,18 @@ pub fn filter_routable_url(arg: &str) -> Option<String> {
 /// Classify process argv, excluding argv[0] and flags. A rejected positional
 /// argument is distinct from a launch with no document.
 pub fn select_launch(args: &[String], cwd: &Path) -> LaunchInput {
-    if let Some(arg) = args.iter().skip(1).find(|arg| !arg.starts_with('-')) {
-        return match normalize_routable_url(arg, cwd) {
-            Ok(url) => LaunchInput::Route(url),
-            Err(reason) => LaunchInput::Rejected(format!("{arg}: {reason}")),
-        };
+    let mut rejected = None;
+    for arg in args.iter().skip(1).filter(|arg| !arg.starts_with('-')) {
+        match normalize_routable_url(arg, cwd) {
+            Ok(url) => return LaunchInput::Route(url),
+            Err(reason) => {
+                if rejected.is_none() {
+                    rejected = Some(format!("{arg}: {reason}"));
+                }
+            }
+        }
     }
-    LaunchInput::Settings
+    rejected.map_or(LaunchInput::Settings, LaunchInput::Rejected)
 }
 
 pub fn normalize_process_args(mut args: Vec<String>, cwd: &Path) -> Vec<String> {
@@ -246,6 +243,67 @@ mod tests {
         );
     }
 
+    #[test]
+    fn later_routable_argument_wins_over_earlier_rejection() {
+        let args = vec![
+            "linh".into(),
+            "missing.html".into(),
+            "https://example.com".into(),
+        ];
+        assert_eq!(
+            select_launch(&args, Path::new("/tmp")),
+            LaunchInput::Route("https://example.com/".into())
+        );
+        let normalized = normalize_process_args(args, Path::new("/tmp"));
+        assert_eq!(
+            select_launch(&normalized, Path::new("/")),
+            LaunchInput::Route("https://example.com/".into())
+        );
+        let dir = std::env::temp_dir().join(format!("linh-first-route-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("first.html");
+        std::fs::write(&file, "<!doctype html>").unwrap();
+        let expected = Url::from_file_path(&file).unwrap().to_string();
+        let args = vec![
+            "linh".into(),
+            "missing.html".into(),
+            "first.html".into(),
+            "https://example.com".into(),
+        ];
+        assert_eq!(
+            select_launch(&args, &dir),
+            LaunchInput::Route(expected.clone())
+        );
+        let normalized = normalize_process_args(args, &dir);
+        assert_eq!(
+            select_launch(&normalized, Path::new("/")),
+            LaunchInput::Route(expected)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn execute_bit_on_html_does_not_reject_document() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("linh-exec-html-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mounted.html");
+        std::fs::write(&path, "<html>mounted</html>").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(normalize_routable_url(path.to_str().unwrap(), &dir).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_file_url_unc_forms() {
+        assert!(normalize_routable_url("file:////server/share/x.html", Path::new("/")).is_err());
+        #[cfg(target_os = "windows")]
+        assert!(
+            normalize_routable_url("file:///%5C%5Cserver/share/x.html", Path::new("/")).is_err()
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlink_target_extension_is_checked() {
@@ -262,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn renamed_script_and_executable_are_rejected() {
+    fn content_signature_rejects_renamed_scripts_and_executables() {
         let dir = std::env::temp_dir().join(format!("linh-executable-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("script.html"), "#!/bin/sh\necho hi").unwrap();
@@ -275,7 +333,7 @@ mod tests {
             let path = dir.join("executable.html");
             std::fs::write(&path, "<!doctype html>").unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            assert!(normalize_routable_url("executable.html", &dir).is_err());
+            assert!(normalize_routable_url("executable.html", &dir).is_ok());
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

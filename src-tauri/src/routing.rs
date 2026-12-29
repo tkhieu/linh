@@ -16,7 +16,7 @@ use crate::state::AppState;
 
 /// Decides where `raw_url` should go (per `linh_core::decide`, with Linux
 /// capabilities) and either spawns the target browser or shows the prompt
-/// window. Rejected URLs are ignored (logged).
+/// window. Rejected URLs are logged; rejected file URLs also notify.
 ///
 /// `received_at` is when the URL was actually received — the top of
 /// `main` for the first launch (so cold-start scanning/config-load time
@@ -33,6 +33,13 @@ pub fn route_url(app: &AppHandle, state: &AppState, raw_url: &str, received_at: 
             &state.dirs,
             &format!("ignoring non-routable URL argument: {raw_url}"),
         );
+        if Url::parse(raw_url).is_ok_and(|parsed| parsed.scheme() == "file") {
+            notify::notify_error(
+                &state.dirs,
+                "Linh: file not opened",
+                "This file cannot be opened in a browser.",
+            );
+        }
         return;
     };
     let Ok(parsed) = Url::parse(&url) else {
@@ -238,6 +245,20 @@ fn open_target_with(
     )?;
     drop(browsers);
     drop(aliases);
+    if Url::parse(url).is_ok_and(|parsed| parsed.scheme() == "file") {
+        if let Err(reason) = url_intake::normalize_routable_url(url, std::path::Path::new("/")) {
+            logging::log_line(
+                &state.dirs,
+                &format!("rejected file before browser launch: {url}: {reason}"),
+            );
+            notify::notify_error(
+                &state.dirs,
+                "Linh: file not opened",
+                "This file cannot be opened in a browser.",
+            );
+            return Err(reason);
+        }
+    }
     spawn(
         &cmd,
         direct_open_outcome_handler(state, target, url.to_string()),
@@ -689,6 +710,30 @@ mod tests {
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].program, "/usr/bin/google-chrome-stable");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn file_removed_after_intake_is_not_spawned() {
+        let root = temp_root("removed-file");
+        let path = root.join("document.html");
+        std::fs::write(&path, "<html>present</html>").unwrap();
+        let url = url_intake::normalize_routable_url(path.to_str().unwrap(), &root).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let state = test_state(
+            &root,
+            vec![native_browser(
+                "google-chrome",
+                "/usr/bin/google-chrome-stable %u",
+            )],
+        );
+        let called = RefCell::new(false);
+        let result = open_target_with(&state, &target("google-chrome"), &url, |_, _| {
+            *called.borrow_mut() = true;
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert!(!*called.borrow());
+        std::fs::remove_dir_all(root).ok();
     }
 
     // --- `plan_app_open`: pure decision, no filesystem/process I/O ---
