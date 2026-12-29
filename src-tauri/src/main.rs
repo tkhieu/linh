@@ -12,6 +12,7 @@ mod tray;
 mod updates;
 mod webkit_tune;
 
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -92,10 +93,9 @@ fn mark_ready(registry: &mut PendingRegistry) {
 /// (e.g. the user selects several links and chooses "Open" at once, or
 /// several apps request an open in quick succession); an argv-based
 /// launch on Linux/Windows only ever carries one URL per process launch,
-/// so [`dispatch_launch`] (via [`url_intake::first_routable_url`])
-/// looking at only the first argument is correct there and intentional,
-/// not an oversight. This instead filters `urls` down to the routable
-/// (`http`/`https`) ones and, for each — one per `enqueue_if_pending`
+/// so [`dispatch_launch`] looking at only the first argument is intentional.
+/// This passes each event URL through intake, including rejected URLs so
+/// they can produce a notification. For each — one per `enqueue_if_pending`
 /// call, in order — either enqueues it or returns it for immediate
 /// dispatch, so a batch of N links behaves like N separate single-URL
 /// launches rather than only the first one.
@@ -106,23 +106,53 @@ fn routable_launches_to_dispatch(
     urls: &[url::Url],
 ) -> Vec<Vec<String>> {
     urls.iter()
-        .filter_map(|url| url_intake::filter_routable_url(url.as_str()))
-        .filter_map(|routable| enqueue_if_pending(registry, received_at, vec![routable]))
+        .filter_map(|url| {
+            enqueue_if_pending(registry, received_at, vec!["linh".into(), url.to_string()])
+        })
         .collect()
 }
 
-/// Routes `args`' first `http`/`https` URL (logged, timed from
-/// `received_at`), or shows the settings window if there is none —
+/// Routes `args`' first browser-viewable document or web URL (logged, timed
+/// from `received_at`), or shows the settings window if there is none —
 /// creating it on demand (see [`settings_window::show_or_create`]) the
 /// first time it's needed. Only ever looks at the first routable URL in
-/// `args`, which is correct for every caller: argv (Linux/Windows) only
-/// ever carries one per launch, and macOS's own listener (see `setup`
-/// below) already splits a batched Apple Event into one single-URL call
-/// per URL before calling this.
+/// `args`. macOS's own listener (see `setup` below) splits a batched Apple
+/// Event into one single-URL call per URL before calling this.
 fn dispatch_launch(app: &AppHandle, state: &AppState, args: &[String], received_at: Instant) {
-    match url_intake::first_routable_url(args) {
-        Some(url) => routing::route_url(app, state, &url, received_at),
-        None => settings_window::show_or_create(app, &state.dirs),
+    let cwd = std::env::current_dir().unwrap_or_else(|_| Path::new("/").to_path_buf());
+    match url_intake::select_launch(args, &cwd) {
+        url_intake::LaunchInput::Route(url) => routing::route_url(app, state, &url, received_at),
+        url_intake::LaunchInput::Settings => settings_window::show_or_create(app, &state.dirs),
+        url_intake::LaunchInput::Rejected(reason) => {
+            platform::logging::log_line(
+                &state.dirs,
+                &format!("rejected launch argument: {reason}"),
+            );
+            platform::current::notify::notify_error(
+                &state.dirs,
+                "Linh: file not opened",
+                "This file cannot be opened in a browser.",
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod local_launch_regression {
+    use super::*;
+
+    #[test]
+    fn html_document_reaches_dispatch_selection() {
+        let path =
+            std::env::temp_dir().join(format!("linh-local-launch-{}.html", std::process::id()));
+        std::fs::write(&path, "<!doctype html>").unwrap();
+        let args = vec!["linh".to_string(), path.to_string_lossy().into_owned()];
+        let selected = url_intake::select_launch(&args, Path::new("/"));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            selected,
+            url_intake::LaunchInput::Route(url::Url::from_file_path(path).unwrap().to_string())
+        );
     }
 }
 
@@ -187,13 +217,17 @@ fn main() {
                 );
             }
         })
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             // The moment this already-running instance was actually
             // notified of the second launch's argv.
             let received_at = Instant::now();
             let not_queued = {
                 let mut registry = PENDING_LAUNCHES.lock().unwrap();
-                enqueue_if_pending(&mut registry, received_at, args)
+                enqueue_if_pending(
+                    &mut registry,
+                    received_at,
+                    url_intake::normalize_process_args(args, Path::new(&cwd)),
+                )
             };
             // `not_queued` is `Some(args)` only when the registry was
             // already marked ready, which `setup` only does *after*
@@ -381,8 +415,8 @@ mod macos_tests {
         assert_eq!(
             dispatched,
             vec![
-                vec!["https://a.example/one".to_string()],
-                vec!["https://b.example/two".to_string()],
+                vec!["linh".to_string(), "https://a.example/one".to_string()],
+                vec!["linh".to_string(), "https://b.example/two".to_string()],
             ]
         );
     }
@@ -397,18 +431,54 @@ mod macos_tests {
         assert!(dispatched.is_empty(), "nothing is ready to dispatch yet");
         let queued = registry.unwrap();
         assert_eq!(queued.len(), 2, "each URL queues as its own launch");
-        assert_eq!(queued[0].1, vec!["https://a.example/one".to_string()]);
-        assert_eq!(queued[1].1, vec!["https://b.example/two".to_string()]);
+        assert_eq!(
+            queued[0].1,
+            vec!["linh".to_string(), "https://a.example/one".to_string()]
+        );
+        assert_eq!(
+            queued[1].1,
+            vec!["linh".to_string(), "https://b.example/two".to_string()]
+        );
     }
 
     #[test]
-    fn non_routable_urls_in_the_batch_are_skipped_not_dropped_entirely() {
+    fn rejected_urls_in_the_batch_are_dispatched_for_notification() {
         let mut registry: PendingRegistry = None; // ready
         let urls = vec![url("mailto:foo@bar.com"), url("https://example.com/")];
 
         let dispatched = routable_launches_to_dispatch(&mut registry, Instant::now(), &urls);
 
-        assert_eq!(dispatched, vec![vec!["https://example.com/".to_string()]]);
+        assert_eq!(
+            dispatched,
+            vec![
+                vec!["linh".to_string(), "mailto:foo@bar.com".to_string()],
+                vec!["linh".to_string(), "https://example.com/".to_string()]
+            ]
+        );
+    }
+
+    #[test]
+    fn file_batch_dispatches_each_document() {
+        let dir = std::env::temp_dir().join(format!("linh-mac-batch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("one.html");
+        let second = dir.join("two.xhtml");
+        std::fs::write(&first, "one").unwrap();
+        std::fs::write(&second, "two").unwrap();
+        let urls = vec![
+            url::Url::from_file_path(&first).unwrap(),
+            url::Url::from_file_path(&second).unwrap(),
+        ];
+        let mut registry: PendingRegistry = None;
+        let dispatched = routable_launches_to_dispatch(&mut registry, Instant::now(), &urls);
+        assert_eq!(dispatched.len(), 2);
+        for (args, expected) in dispatched.iter().zip(urls.iter()) {
+            assert_eq!(
+                url_intake::select_launch(args, &dir),
+                url_intake::LaunchInput::Route(expected.to_string())
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 

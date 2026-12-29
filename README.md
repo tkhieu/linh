@@ -12,6 +12,13 @@ route opens its configured destination, including an app or the picker. When no
 route matches, `prompt_mode = "always"` opens the picker and
 `prompt_mode = "never"` opens the primary browser.
 
+Linh also opens existing local browser-viewable files passed as paths or
+`file://` URLs. Supported extensions are HTML (`html`, `htm`, `xhtml`, `xht`,
+`shtml`, `mht`, `mhtml`), `svg`, `pdf`, `xml`, `txt`, `json`, images (`png`, `jpg`,
+`jpeg`, `gif`, `webp`, `avif`, `bmp`, `ico`), audio (`mp3`, `m4a`, `aac`, `ogg`,
+`oga`, `wav`, `flac`), and video (`mp4`, `m4v`, `webm`, `ogv`, `mov`). Local
+files use the primary browser or picker; web rules do not match them.
+
 ## Repo layout
 
 - `crates/linh-core` — pure-Rust routing logic (config, URL matching,

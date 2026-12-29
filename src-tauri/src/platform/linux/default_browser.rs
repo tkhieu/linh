@@ -132,6 +132,7 @@ pub fn set_default_browser() -> Result<(), String> {
             "x-scheme-handler/http",
             "x-scheme-handler/https",
             "text/html",
+            "application/xhtml+xml",
         ],
     )?;
     if is_default_browser() == Some(true) {

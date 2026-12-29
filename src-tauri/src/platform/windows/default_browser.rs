@@ -24,9 +24,11 @@ use super::shell::open_uri;
 /// [`progid_identifies_linh`] for how a packaged install is matched
 /// instead.
 const PROG_ID: &str = "LinhURL";
+const FILE_PROG_ID: &str = "LinhHTML";
 const APP_NAME: &str = "Linh";
 const ASSOCIATIONS: &str = r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations";
 const OPEN_COMMAND: &str = r"Software\Classes\LinhURL\shell\open\command";
+const FILE_OPEN_COMMAND: &str = r"Software\Classes\LinhHTML\shell\open\command";
 
 fn user_choice(scheme: &str) -> Option<String> {
     read_string(
@@ -116,6 +118,24 @@ fn command_for_exe(exe: &str) -> String {
     format!("\"{}\" \"%1\"", exe.replace('"', ""))
 }
 
+fn register_file_associations(exe: &str) -> Result<(), String> {
+    create_value(r"Software\Classes\LinhHTML", "", "Linh HTML document")?;
+    create_value(
+        r"Software\Classes\LinhHTML\DefaultIcon",
+        "",
+        &format!("\"{exe}\",0"),
+    )?;
+    create_value(FILE_OPEN_COMMAND, "", &command_for_exe(exe))?;
+    for extension in [".html", ".htm", ".xhtml"] {
+        create_value(
+            r"Software\Linh\Capabilities\FileAssociations",
+            extension,
+            FILE_PROG_ID,
+        )?;
+    }
+    Ok(())
+}
+
 fn points_to_exe(command: &str, exe: &str) -> bool {
     let Some((registered, _)) = parse_registry_command(command) else {
         return false;
@@ -161,18 +181,39 @@ fn refresh_registration_if_stale_impl(dirs: &Dirs, packaged: bool) {
         );
         return;
     };
-    if points_to_exe(&existing, exe) {
-        return;
+    for (path, previous) in [
+        (OPEN_COMMAND, Some(existing)),
+        (
+            FILE_OPEN_COMMAND,
+            read_string(&current_user(), FILE_OPEN_COMMAND, ""),
+        ),
+    ] {
+        let Some(previous) = previous else { continue };
+        if points_to_exe(&previous, exe) {
+            continue;
+        }
+        match create_value(path, "", &command_for_exe(exe)) {
+            Ok(()) => log_line(dirs, &format!("updated stale Linh registration at {path}")),
+            Err(err) => log_line(
+                dirs,
+                &format!("failed to update stale Linh registration at {path}: {err}"),
+            ),
+        }
     }
-    match create_value(OPEN_COMMAND, "", &command_for_exe(exe)) {
-        Ok(()) => log_line(
-            dirs,
-            "updated stale Linh URL registration to the current executable",
-        ),
-        Err(err) => log_line(
-            dirs,
-            &format!("failed to update stale Linh URL registration: {err}"),
-        ),
+    if read_string(
+        &current_user(),
+        r"Software\Linh\Capabilities\FileAssociations",
+        ".xhtml",
+    )
+    .as_deref()
+        != Some(FILE_PROG_ID)
+    {
+        if let Err(err) = register_file_associations(exe) {
+            log_line(
+                dirs,
+                &format!("failed to register Linh HTML file types: {err}"),
+            );
+        }
     }
 }
 
@@ -226,6 +267,7 @@ fn set_default_browser_impl(packaged: bool) -> Result<(), String> {
             PROG_ID,
         )?;
     }
+    register_file_associations(exe)?;
     create_value(
         r"Software\RegisteredApplications",
         APP_NAME,

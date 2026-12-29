@@ -48,6 +48,12 @@
         "mimeType": "text/html",
         "name": "HTML Document",
         "role": "Viewer"
+      },
+      {
+        "ext": ["xhtml"],
+        "mimeType": "application/xhtml+xml",
+        "name": "XHTML Document",
+        "role": "Viewer"
       }
     ],
     "linux": {

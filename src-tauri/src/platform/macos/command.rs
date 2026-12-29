@@ -191,6 +191,43 @@ pub fn build_launch_command_with_profile_running(
 mod tests {
     use super::*;
 
+    #[test]
+    fn local_file_url_stays_one_terminal_argument() {
+        let url = "file:///Users/Alice/Ti%E1%BA%BFng%20Vi%E1%BB%87t%20%23.html";
+        for (browser, profiles) in [
+            (
+                browser("Chrome", BrowserFamily::Chromium, true),
+                [None, Some("Work")],
+            ),
+            (
+                browser("Firefox", BrowserFamily::Firefox, true),
+                [None, Some("firefox-path:/Users/Alice/Profile")],
+            ),
+        ] {
+            for profile in profiles {
+                for private in [false, true] {
+                    for running in [false, true] {
+                        let cmd = build_launch_command_with_profile_running(
+                            &browser,
+                            &target(profile, private),
+                            url,
+                            running,
+                        )
+                        .unwrap();
+                        assert_eq!(cmd.args.last().map(String::as_str), Some(url));
+                        assert_eq!(cmd.args.iter().filter(|arg| *arg == url).count(), 1);
+                        if browser.family == BrowserFamily::Chromium
+                            && (profile.is_some() || private)
+                            && current_dist() != Dist::Mas
+                        {
+                            assert!(cmd.args.contains(&"--single-argument".to_string()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn browser(id: &str, family: BrowserFamily, supports_private: bool) -> Browser {
         Browser {
             id: id.to_string(),

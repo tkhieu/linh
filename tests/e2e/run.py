@@ -350,6 +350,13 @@ def exercise(case, binary, image):
         token = image + "-" + case["browser"] + "-" + case["name"]
         path = "/" + token
         url = f"http://127.0.0.1:{PORT}{path}"
+        if case.get("local_file"):
+            document = home / "Tiếng Việt local.html"
+            document.write_text(
+                f'<!doctype html><title>Local file route</title><img src="http://127.0.0.1:{PORT}{path}">',
+                encoding="utf-8",
+            )
+            url = document.as_uri()
         write_config(case, home, browser_id, token, profiles)
         HitHandler.hits.discard(path)
         before = set()

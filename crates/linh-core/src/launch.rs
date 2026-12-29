@@ -16,9 +16,8 @@ pub struct LaunchCommand {
 pub enum LaunchError {
     /// A `%`-field code was used somewhere other than as an entire,
     /// unquoted argument (e.g. inside a quoted argument, or embedded in a
-    /// larger argument such as `--url=%u`), or the code itself is `%f`/`%F`
-    /// (local-file codes, unsupported for http/https browsers) or an
-    /// unrecognized code.
+    /// larger argument such as `--url=%u`), or a `%f`/`%F` code receives
+    /// a web URL rather than a local file URL, or the code is unrecognized.
     #[error("invalid Exec field code: {0}")]
     InvalidExec(String),
     #[error("unusable profile target: {0}")]
@@ -148,7 +147,8 @@ struct ExecToken {
 /// own; one appearing inside a quoted argument or embedded in a larger
 /// argument is rejected, and the URL is never spliced into another
 /// argument. `%u`/`%U` expand to `url` (first occurrence only; later ones
-/// are dropped); `%f`/`%F` and any unrecognized code are rejected; `%i`
+/// are dropped); `%f`/`%F` expand local file URLs to paths and reject web
+/// URLs; unrecognized codes are rejected; `%i`
 /// expands to `--icon <icon>` when the browser has one (else dropped);
 /// `%c` expands to the browser's display name; `%k` expands to the
 /// browser's `.desktop` file path when known (else dropped); the
@@ -196,7 +196,7 @@ fn build_native_command(
     for token in remaining {
         if let Some(code) = bare_field_code(&token) {
             let produced = expand_field_code(code, browser, url, &mut url_used)?;
-            if code == 'u' || code == 'U' {
+            if matches!(code, 'u' | 'U' | 'f' | 'F') {
                 if let Some(arg) = produced.first() {
                     debug_assert_eq!(produced.len(), 1);
                     url_arg_index = Some(args.len());
@@ -288,9 +288,21 @@ fn expand_field_code(
                 Ok(vec![url.to_string()])
             }
         }
-        'f' | 'F' => Err(LaunchError::InvalidExec(format!(
-            "%{code} requires a local file path and is not supported"
-        ))),
+        'f' | 'F' => {
+            let path = url::Url::parse(url)
+                .ok()
+                .filter(|parsed| parsed.scheme() == "file")
+                .and_then(|parsed| parsed.to_file_path().ok())
+                .ok_or_else(|| {
+                    LaunchError::InvalidExec(format!("%{code} requires a local file URL"))
+                })?;
+            if *url_used {
+                Ok(Vec::new())
+            } else {
+                *url_used = true;
+                Ok(vec![path.to_string_lossy().into_owned()])
+            }
+        }
         'i' => Ok(match &browser.icon {
             Some(icon) => vec!["--icon".to_string(), icon.clone()],
             None => Vec::new(),
@@ -1038,6 +1050,49 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, LaunchError::InvalidExec(_)));
+    }
+
+    #[test]
+    fn file_field_codes_pass_one_decoded_path_argument() {
+        #[cfg(not(target_os = "windows"))]
+        let (url, expected) = (
+            "file:///tmp/Ti%E1%BA%BFng%20Vi%E1%BB%87t%20%23.html",
+            "/tmp/Tiếng Việt #.html",
+        );
+        #[cfg(target_os = "windows")]
+        let (url, expected) = (
+            "file:///C:/tmp/Ti%E1%BA%BFng%20Vi%E1%BB%87t%20%23.html",
+            r"C:\tmp\Tiếng Việt #.html",
+        );
+        for code in ["%f", "%F"] {
+            let browser = chromium_native(&format!("/usr/bin/app {code}"));
+            let command = build_launch_command(&browser, &plain_target(), url).unwrap();
+            assert_eq!(command.args, vec![expected]);
+        }
+    }
+
+    #[test]
+    fn file_url_stays_one_argument_for_native_browser_options() {
+        let url = "file:///tmp/Ti%E1%BA%BFng%20Vi%E1%BB%87t%20%23.html";
+        for (browser, profile) in [
+            (chromium_native("/usr/bin/chrome %U"), Some("Work")),
+            (firefox_flatpak(), Some("firefox-path:/tmp/profile")),
+        ] {
+            for private in [false, true] {
+                let target = Target {
+                    browser: browser.id.clone(),
+                    profile: profile.map(str::to_string),
+                    private,
+                };
+                for running in [false, true] {
+                    let command =
+                        build_launch_command_with_profile_running(&browser, &target, url, running)
+                            .unwrap();
+                    assert_eq!(command.args.last().map(String::as_str), Some(url));
+                    assert_eq!(command.args.iter().filter(|arg| *arg == url).count(), 1);
+                }
+            }
+        }
     }
 
     #[test]

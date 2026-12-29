@@ -58,13 +58,21 @@ pub fn build_launch_command(
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let running = super::linux::firefox::target_profile_running(browser, target);
-        let cmd =
-            linh_core::build_launch_command_with_profile_running(browser, target, url, running)
-                .map_err(|e| e.to_string())?;
-        Ok(super::linux::flatpak::wrap_for_sandbox(
-            cmd,
-            super::linux::flatpak::is_flatpak(),
-        ))
+        let in_sandbox = super::linux::flatpak::is_flatpak();
+        let host_url = if in_sandbox {
+            std::env::var_os("XDG_RUNTIME_DIR")
+                .map(|dir| {
+                    super::linux::flatpak::host_document_url(url, std::path::Path::new(&dir))
+                })
+                .unwrap_or_else(|| url.to_string())
+        } else {
+            url.to_string()
+        };
+        let cmd = linh_core::build_launch_command_with_profile_running(
+            browser, target, &host_url, running,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(super::linux::flatpak::wrap_for_sandbox(cmd, in_sandbox))
     }
 }
 

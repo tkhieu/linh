@@ -2,6 +2,26 @@ import { describe, expect, it } from 'vitest'
 import { PATH_DISPLAY_BUDGET, urlDisplay } from './url-display'
 
 describe('urlDisplay', () => {
+  it('shows a decoded local filename and readable path', () => {
+    expect(urlDisplay('file:///tmp/Ti%E1%BA%BFng%20Vi%E1%BB%87t%20%23%3F%25.html')).toEqual({
+      host: 'Tiếng Việt #?%.html', path: '/tmp/Tiếng Việt #?%.html', badge: '', valid: true,
+    })
+  })
+  it('makes controls and zero-width characters visible without hiding ordinary Unicode', () => {
+    const display = urlDisplay('file:///tmp/Ca%CC%81%20Vi%E1%BB%87t%20report%E2%80%AEflh%E2%80%8B%0A%C2%9F.html')
+    expect(display.host).toBe('Cá Việt report%E2%80%AEflh%E2%80%8B%0A%C2%9F.html')
+    expect(display.path).toBe('/tmp/Cá Việt report%E2%80%AEflh%E2%80%8B%0A%C2%9F.html')
+    for (const control of ['%D8%9C', '%E2%80%8E', '%E2%80%8F', '%E2%80%AA', '%E2%80%AB', '%E2%80%AC', '%E2%80%AD', '%E2%80%AE', '%E2%81%A6', '%E2%81%A7', '%E2%81%A8', '%E2%81%A9', '%E2%80%A8', '%E2%80%A9', '%E2%81%A2', '%EF%B8%8F', '%EF%BB%BF']) {
+      const shown = urlDisplay(`file:///tmp/x${control}.html`)
+      expect(shown.host).toContain(control)
+      expect(shown.path).toContain(control)
+    }
+  })
+  it('keeps encoded path separators escaped inside a filename', () => {
+    expect(urlDisplay('file:///tmp/report%2Fpart%5Cname.html')).toEqual({
+      host: 'report%2Fpart%5Cname.html', path: '/tmp/report%2Fpart%5Cname.html', badge: '', valid: true,
+    })
+  })
   it('keeps a short path unchanged and omits an empty query badge', () => {
     expect(urlDisplay('https://example.com/short')).toEqual({ host: 'example.com', path: '/short', badge: '', valid: true })
     expect(urlDisplay('https://example.com/').path).toBe('')

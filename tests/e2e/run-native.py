@@ -574,6 +574,8 @@ def windows_chromium_diagnostics(case, program, root, profiles, env, url, comman
 
 
 def exercise(case, binary, os_name):
+    if case.get("local_file"):
+        return "skip", "Linux local-file render scenario; native HTTP scenarios use a launch-command probe and real browser"
     if case.get("provision") == "both-roots":
         return "skip", "Linux-only legacy/XDG catalog precedence has no native equivalent"
     info, unavailable = None, ""
