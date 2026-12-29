@@ -42,6 +42,9 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.9" date="2026-12-29">
+      <description><p>Opens links to local HTML files and other browser-viewable files in a browser instead of showing Settings.</p></description>
+    </release>
     <release version="0.4.8" date="2026-12-04">
       <description><p>Shortens long incoming links in the picker while keeping the full host visible; press Space or use the button to show the full link.</p></description>
     </release>
