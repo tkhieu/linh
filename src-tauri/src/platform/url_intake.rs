@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use url::Url;
 
@@ -45,6 +46,35 @@ fn validate_file(path: &Path) -> Result<(), String> {
     }
     if !allowed_extension(&target) {
         return Err("resolved file type is not browser-viewable".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = target
+            .metadata()
+            .map_err(|err| format!("cannot access file: {err}"))?
+            .permissions()
+            .mode();
+        if mode & 0o111 != 0 {
+            return Err("executable files are not browser documents".into());
+        }
+    }
+    let mut signature = [0u8; 4];
+    let read = std::fs::File::open(&target)
+        .and_then(|mut file| file.read(&mut signature))
+        .map_err(|err| format!("cannot read file: {err}"))?;
+    if (read >= 2 && matches!(&signature[..2], b"#!" | b"MZ"))
+        || (read >= 4
+            && matches!(
+                &signature,
+                b"\x7fELF"
+                    | b"\xfe\xed\xfa\xce"
+                    | b"\xfe\xed\xfa\xcf"
+                    | b"\xcf\xfa\xed\xfe"
+                    | b"\xce\xfa\xed\xfe"
+            ))
+    {
+        return Err("executable or script content is not browser-viewable".into());
     }
     Ok(())
 }
@@ -224,6 +254,25 @@ mod tests {
         std::fs::write(dir.join("real.HTML"), "<!doctype html>").unwrap();
         symlink(dir.join("real.HTML"), dir.join("alias.html")).unwrap();
         assert!(normalize_routable_url("alias.html", &dir).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn renamed_script_and_executable_are_rejected() {
+        let dir = std::env::temp_dir().join(format!("linh-executable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("script.html"), "#!/bin/sh\necho hi").unwrap();
+        assert!(normalize_routable_url("script.html", &dir).is_err());
+        std::fs::write(dir.join("binary.html"), b"MZ\0\0payload").unwrap();
+        assert!(normalize_routable_url("binary.html", &dir).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join("executable.html");
+            std::fs::write(&path, "<!doctype html>").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(normalize_routable_url("executable.html", &dir).is_err());
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
