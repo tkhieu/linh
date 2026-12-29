@@ -190,7 +190,11 @@ mod tests {
     fn local_names_are_encoded_and_validated() {
         let dir = std::env::temp_dir().join(format!("linh-intake-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("Tiếng Việt #?% .HTML");
+        #[cfg(not(target_os = "windows"))]
+        let filename = "Tiếng Việt #?% .HTML";
+        #[cfg(target_os = "windows")]
+        let filename = "Tiếng Việt #% .HTML";
+        let path = dir.join(filename);
         std::fs::write(&path, "<html></html>").unwrap();
         let expected = Url::from_file_path(&path).unwrap().to_string();
         assert_eq!(
