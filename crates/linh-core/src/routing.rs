@@ -48,7 +48,9 @@ pub fn decide(config: &Config, url: &Url, caps: PlatformCaps) -> Decision {
     let host = url.host_str().unwrap_or("").to_string();
     let path = url.path();
 
-    for rule in &config.rules {
+    // Local documents have no web host. Even a catch-all web pattern must
+    // never send one to an app target or a browser named by a web rule.
+    for rule in config.rules.iter().filter(|_| url.scheme() != "file") {
         if rule.source_apps.is_some() && !caps.source_app_rules {
             continue;
         }
@@ -98,6 +100,35 @@ mod tests {
 
     fn url(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn file_url_ignores_catch_all_and_app_rules() {
+        let mut config = Config {
+            primary: target("primary"),
+            ..Config::default()
+        };
+        config
+            .rules
+            .push(rule("all", &["*"], OpenIn::Target(target("wrong"))));
+        config.rules.push(rule(
+            "app",
+            &["*.html"],
+            OpenIn::App(AppTarget {
+                app: "teams".into(),
+                fallback: None,
+            }),
+        ));
+        let file = url("file:///tmp/example.html");
+        assert_eq!(
+            decide(&config, &file, PlatformCaps::default()),
+            Decision::Open(target("primary"))
+        );
+        config.prompt_mode = PromptMode::Always;
+        assert_eq!(
+            decide(&config, &file, PlatformCaps::default()),
+            Decision::Prompt
+        );
     }
 
     #[test]

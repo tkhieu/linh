@@ -203,7 +203,9 @@ export function PromptApp() {
         <div className="prompt-incoming">
           <p className="eyebrow">Incoming link</p>
           <p className={`prompt-host${display?.valid ? '' : ' prompt-host--invalid'}`} title={url}>
-            <span aria-hidden="true">{display?.valid
+            <span aria-hidden="true">{display?.valid && url.startsWith('file:')
+              ? display.host
+              : display?.valid
               ? display.host.split('.').map((label, index, labels) => <span key={index}>{label}{index < labels.length - 1 && <>.<wbr /></>}</span>)
               : url}</span>
             <span className="sr-only">Full link: {url}</span>

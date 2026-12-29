@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { PATH_DISPLAY_BUDGET, urlDisplay } from './url-display'
 
 describe('urlDisplay', () => {
+  it('shows a decoded local filename and readable path', () => {
+    expect(urlDisplay('file:///tmp/Ti%E1%BA%BFng%20Vi%E1%BB%87t%20%23%3F%25.html')).toEqual({
+      host: 'Tiếng Việt #?%.html', path: '/tmp/Tiếng Việt #?%.html', badge: '', valid: true,
+    })
+  })
   it('keeps a short path unchanged and omits an empty query badge', () => {
     expect(urlDisplay('https://example.com/short')).toEqual({ host: 'example.com', path: '/short', badge: '', valid: true })
     expect(urlDisplay('https://example.com/').path).toBe('')

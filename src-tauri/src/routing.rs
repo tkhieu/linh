@@ -16,7 +16,7 @@ use crate::state::AppState;
 
 /// Decides where `raw_url` should go (per `linh_core::decide`, with Linux
 /// capabilities) and either spawns the target browser or shows the prompt
-/// window. Non-`http`/`https` URLs are ignored (logged).
+/// window. Rejected URLs are ignored (logged).
 ///
 /// `received_at` is when the URL was actually received — the top of
 /// `main` for the first launch (so cold-start scanning/config-load time

@@ -7,6 +7,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 use linh_core::LaunchCommand;
+use url::Url;
 
 /// Where the Flatpak `--filesystem=host-os:ro` permission exposes the
 /// host's root filesystem read-only.
@@ -74,10 +75,45 @@ pub fn wrap_for_sandbox(cmd: LaunchCommand, in_sandbox: bool) -> LaunchCommand {
     }
 }
 
+/// The document portal mounts the same FUSE documents on the host under
+/// $XDG_RUNTIME_DIR/doc and in the sandbox under /run/flatpak/doc.
+pub fn host_document_url(raw: &str, runtime_dir: &Path) -> String {
+    let Ok(mut url) = Url::parse(raw) else {
+        return raw.to_string();
+    };
+    if url.scheme() != "file" {
+        return raw.to_string();
+    }
+    let Ok(path) = url.to_file_path() else {
+        return raw.to_string();
+    };
+    let Ok(suffix) = path.strip_prefix("/run/flatpak/doc") else {
+        return raw.to_string();
+    };
+    let query = url.query().map(str::to_string);
+    let fragment = url.fragment().map(str::to_string);
+    let Ok(host_url) = Url::from_file_path(runtime_dir.join("doc").join(suffix)) else {
+        return raw.to_string();
+    };
+    url = host_url;
+    url.set_query(query.as_deref());
+    url.set_fragment(fragment.as_deref());
+    url.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use linh_core::{Browser, BrowserFamily, InstallKind, Target};
+
+    #[test]
+    fn portal_document_url_uses_host_mount_and_keeps_suffix() {
+        let url = "file:///run/flatpak/doc/abc/Ti%E1%BA%BFng%20Vi%E1%BB%87t.html?q=1#part";
+        assert_eq!(
+            host_document_url(url, Path::new("/run/user/1000")),
+            "file:///run/user/1000/doc/abc/Ti%E1%BA%BFng%20Vi%E1%BB%87t.html?q=1#part"
+        );
+    }
 
     #[test]
     fn core_profile_private_command_survives_host_wrap() {

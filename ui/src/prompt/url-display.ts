@@ -11,6 +11,12 @@ export function urlDisplay(raw: string): UrlDisplay {
   const fallback = { host: raw, path: raw, badge: '', valid: false }
   try {
     const parsed = new URL(raw)
+    if (parsed.protocol === 'file:') {
+      let readablePath = parsed.pathname
+      try { readablePath = decodeURIComponent(readablePath) } catch { /* keep the original path */ }
+      const filename = readablePath.split('/').filter(Boolean).at(-1) ?? readablePath
+      return { host: filename, path: readablePath, badge: '', valid: true }
+    }
     if (!parsed.host) return fallback
     const pathname = parsed.pathname === '/' ? '' : parsed.pathname
     const path = pathname.length <= PATH_DISPLAY_BUDGET

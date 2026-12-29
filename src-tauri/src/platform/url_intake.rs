@@ -1,22 +1,143 @@
+use std::path::{Path, PathBuf};
 use url::Url;
 
-/// Parses `arg` as a URL and returns its normalized form if (and only if)
-/// its scheme is `http` or `https`. Everything else (unparseable strings,
-/// `mailto:`, `file:`, flag-like arguments, ...) is `None`.
-pub fn filter_routable_url(arg: &str) -> Option<String> {
-    let url = Url::parse(arg).ok()?;
-    match url.scheme() {
-        "http" | "https" => Some(url.to_string()),
-        _ => None,
-    }
+/// Extensions safe to hand to a browser as an explicit local document.
+/// This is deliberately independent of OS file-association registration.
+pub const BROWSER_FILE_EXTENSIONS: &[&str] = &[
+    "html", "htm", "xhtml", "xht", "shtml", "mht", "mhtml", "svg", "pdf", "xml", "txt", "json",
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "mp3", "m4a", "aac", "ogg", "oga",
+    "wav", "flac", "mp4", "m4v", "webm", "ogv", "mov",
+];
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum LaunchInput {
+    Settings,
+    Route(String),
+    Rejected(String),
 }
 
-/// Returns the first routable (`http`/`https`) URL among `args`, if any.
-pub fn first_routable_url<'a, I>(args: I) -> Option<String>
-where
-    I: IntoIterator<Item = &'a String>,
-{
-    args.into_iter().find_map(|arg| filter_routable_url(arg))
+fn allowed_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            BROWSER_FILE_EXTENSIONS
+                .iter()
+                .any(|item| ext.eq_ignore_ascii_case(item))
+        })
+}
+
+fn forbidden_path_prefix(raw: &str) -> bool {
+    raw.starts_with("//")
+        || raw.starts_with("\\\\")
+        || raw.starts_with("\\\\?\\")
+        || raw.starts_with("\\\\.\\")
+}
+
+fn validate_file(path: &Path) -> Result<(), String> {
+    if !allowed_extension(path) {
+        return Err("file type is not browser-viewable".into());
+    }
+    let target = path
+        .canonicalize()
+        .map_err(|err| format!("cannot access file: {err}"))?;
+    if !target.is_file() {
+        return Err("path is not a regular file".into());
+    }
+    if !allowed_extension(&target) {
+        return Err("resolved file type is not browser-viewable".into());
+    }
+    Ok(())
+}
+
+pub fn normalize_routable_url(arg: &str, cwd: &Path) -> Result<String, String> {
+    if arg.is_empty() || arg.starts_with('-') {
+        return Err("empty argument or command-line flag".into());
+    }
+    if forbidden_path_prefix(arg) {
+        return Err("network or device paths are not supported".into());
+    }
+    #[cfg(target_os = "windows")]
+    if arg.as_bytes().get(1) == Some(&b':')
+        && arg
+            .as_bytes()
+            .get(2)
+            .is_some_and(|c| *c == b'\\' || *c == b'/')
+    {
+        let path = PathBuf::from(arg);
+        validate_file(&path)?;
+        return Url::from_file_path(path)
+            .map(|url| url.to_string())
+            .map_err(|_| "invalid Windows drive path".into());
+    }
+    if let Ok(url) = Url::parse(arg) {
+        return match url.scheme() {
+            "http" | "https" => Ok(url.to_string()),
+            "file" => {
+                if url
+                    .host_str()
+                    .is_some_and(|host| !host.is_empty() && host != "localhost")
+                {
+                    return Err("remote file hosts are not supported".into());
+                }
+                if url.path().starts_with("//") {
+                    return Err("network file paths are not supported".into());
+                }
+                let path = url.to_file_path().map_err(|_| "invalid file URL")?;
+                validate_file(&path)?;
+                Ok(url.to_string())
+            }
+            _ => Err("URL scheme is not supported".into()),
+        };
+    }
+    if arg.contains("://") {
+        return Err("invalid URL".into());
+    }
+    // A drive path must be interpreted by Windows, never as a relative Unix name.
+    #[cfg(not(target_os = "windows"))]
+    if arg.as_bytes().get(1) == Some(&b':') {
+        return Err("Windows drive path on a non-Windows host".into());
+    }
+    let path = PathBuf::from(arg);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        cwd.join(path)
+    };
+    validate_file(&path)?;
+    Url::from_file_path(path)
+        .map(|url| url.to_string())
+        .map_err(|_| "invalid local file path".into())
+}
+
+/// Rechecks a normalized URL at the routing boundary.
+pub fn filter_routable_url(arg: &str) -> Option<String> {
+    normalize_routable_url(arg, &std::env::current_dir().ok()?).ok()
+}
+
+/// Classify process argv, excluding argv[0] and flags. A rejected positional
+/// argument is distinct from a launch with no document.
+pub fn select_launch(args: &[String], cwd: &Path) -> LaunchInput {
+    if let Some(arg) = args.iter().skip(1).find(|arg| !arg.starts_with('-')) {
+        return match normalize_routable_url(arg, cwd) {
+            Ok(url) => LaunchInput::Route(url),
+            Err(reason) => LaunchInput::Rejected(format!("{arg}: {reason}")),
+        };
+    }
+    LaunchInput::Settings
+}
+
+pub fn normalize_process_args(mut args: Vec<String>, cwd: &Path) -> Vec<String> {
+    for arg in args.iter_mut().skip(1).filter(|arg| !arg.starts_with('-')) {
+        if let Ok(url) = normalize_routable_url(arg, cwd) {
+            *arg = url;
+        } else if Url::parse(arg).is_err() && !arg.contains("://") && !forbidden_path_prefix(arg) {
+            let path = PathBuf::from(arg.as_str());
+            if !path.is_absolute() {
+                *arg = cwd.join(path).to_string_lossy().into_owned();
+            }
+        }
+    }
+    args
 }
 
 #[cfg(test)]
@@ -27,53 +148,97 @@ mod tests {
     fn accepts_http_and_https() {
         assert_eq!(
             filter_routable_url("http://example.com"),
-            Some("http://example.com/".to_string())
+            Some("http://example.com/".into())
         );
-        assert!(filter_routable_url("https://example.com/path?q=1").is_some());
-    }
-
-    #[test]
-    fn rejects_other_schemes() {
-        assert_eq!(filter_routable_url("mailto:foo@bar.com"), None);
-        assert_eq!(filter_routable_url("file:///etc/passwd"), None);
-    }
-
-    #[test]
-    fn rejects_unparseable_strings() {
-        assert_eq!(filter_routable_url("not a url"), None);
-        assert_eq!(filter_routable_url("--flag"), None);
-        assert_eq!(filter_routable_url(""), None);
-    }
-
-    #[test]
-    fn first_routable_url_skips_non_matching_args() {
-        let args = vec![
-            "/usr/bin/linh".to_string(),
-            "--some-flag".to_string(),
-            "https://example.com".to_string(),
-        ];
         assert_eq!(
-            first_routable_url(&args),
-            Some("https://example.com/".to_string())
+            filter_routable_url("https://example.com/path?q=1"),
+            Some("https://example.com/path?q=1".into())
         );
     }
 
     #[test]
-    fn first_routable_url_none_when_no_url_present() {
-        let args = vec!["/usr/bin/linh".to_string(), "--flag".to_string()];
-        assert_eq!(first_routable_url(&args), None);
+    fn local_names_are_encoded_and_validated() {
+        let dir = std::env::temp_dir().join(format!("linh-intake-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Tiếng Việt #?% .HTML");
+        std::fs::write(&path, "<html></html>").unwrap();
+        let expected = Url::from_file_path(&path).unwrap().to_string();
+        assert_eq!(
+            normalize_routable_url(path.to_str().unwrap(), &dir).unwrap(),
+            expected
+        );
+        assert_eq!(
+            normalize_routable_url(path.file_name().unwrap().to_str().unwrap(), &dir).unwrap(),
+            expected
+        );
+        let forwarded = normalize_process_args(
+            vec![
+                "linh".into(),
+                path.file_name().unwrap().to_string_lossy().into_owned(),
+            ],
+            &dir,
+        );
+        assert_eq!(
+            select_launch(&forwarded, Path::new("/")),
+            LaunchInput::Route(expected.clone())
+        );
+        let missing = normalize_process_args(vec!["linh".into(), "missing.html".into()], &dir);
+        assert_eq!(missing[1], dir.join("missing.html").to_string_lossy());
+        assert!(matches!(
+            select_launch(&missing, Path::new("/")),
+            LaunchInput::Rejected(_)
+        ));
+        assert_eq!(
+            normalize_routable_url(&format!("{expected}?q=1#part"), &dir).unwrap(),
+            format!("{expected}?q=1#part")
+        );
+        let localhost = expected.replacen("file://", "file://localhost", 1);
+        assert!(normalize_routable_url(&localhost, &dir).is_ok());
+        assert!(normalize_routable_url("file://otherhost/tmp/test.html", &dir).is_err());
+        assert!(normalize_routable_url("//server/share/test.html", &dir).is_err());
+        assert!(normalize_routable_url("\\\\server\\share\\test.html", &dir).is_err());
+        assert!(normalize_routable_url("missing.html", &dir).is_err());
+        std::fs::write(dir.join("script.sh"), "echo hi").unwrap();
+        assert!(normalize_routable_url("script.sh", &dir).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn flags_and_argv_zero_are_not_documents() {
+        let args = vec!["/tmp/document.html".into(), "--flag".into()];
+        assert_eq!(
+            select_launch(&args, Path::new("/tmp")),
+            LaunchInput::Settings
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_target_extension_is_checked() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("linh-symlink-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("script.sh"), "echo hi").unwrap();
+        symlink(dir.join("script.sh"), dir.join("deceptive.html")).unwrap();
+        assert!(normalize_routable_url("deceptive.html", &dir).is_err());
+        std::fs::write(dir.join("real.HTML"), "<!doctype html>").unwrap();
+        symlink(dir.join("real.HTML"), dir.join("alias.html")).unwrap();
+        assert!(normalize_routable_url("alias.html", &dir).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn windows_protocol_command_url_reaches_single_instance_dispatch() {
-        let args = vec![
-            r"C:\Users\Alice\AppData\Local\Programs\Linh\linh.exe".to_string(),
-            "https://example.com/path?q=1&n=2".to_string(),
-        ];
+    fn drive_path_is_one_file_url_and_unc_is_rejected() {
+        let dir = std::env::temp_dir();
+        let path = dir.join("drive test.html");
+        std::fs::write(&path, "ok").unwrap();
         assert_eq!(
-            first_routable_url(&args),
-            Some("https://example.com/path?q=1&n=2".to_string())
+            normalize_routable_url(path.to_str().unwrap(), &dir).unwrap(),
+            Url::from_file_path(&path).unwrap().to_string()
         );
+        assert!(normalize_routable_url(r"\\server\share\doc.html", &dir).is_err());
+        assert!(normalize_routable_url(r"\\?\C:\doc.html", &dir).is_err());
+        std::fs::remove_file(path).unwrap();
     }
 }

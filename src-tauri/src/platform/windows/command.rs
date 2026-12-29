@@ -217,6 +217,53 @@ pub fn build_launch_command_with_profile_running(
 mod tests {
     use super::*;
     #[test]
+    fn local_file_url_is_one_terminal_argument_for_both_browser_families() {
+        let url = "file:///C:/Users/Alice/Ti%E1%BA%BFng%20Vi%E1%BB%87t%20%23.html";
+        for (browser, profiles) in [
+            (
+                browser(
+                    "Chrome",
+                    BrowserFamily::Chromium,
+                    r#""C:\chrome.exe" --single-argument "%1""#,
+                ),
+                [None, Some("Work")],
+            ),
+            (
+                browser(
+                    "Firefox",
+                    BrowserFamily::Firefox,
+                    r#""C:\firefox.exe" -osint -url "%1""#,
+                ),
+                [None, Some(r"firefox-path:C:\Users\Alice\Profiles\work")],
+            ),
+        ] {
+            for profile in profiles {
+                for private in [false, true] {
+                    for running in [false, true] {
+                        let target = Target {
+                            browser: browser.id.clone(),
+                            profile: profile.map(str::to_string),
+                            private,
+                        };
+                        let cmd = build_launch_command_with_profile_running(
+                            &browser, &target, url, running,
+                        )
+                        .unwrap();
+                        assert_eq!(cmd.args.last().map(String::as_str), Some(url));
+                        assert_eq!(cmd.args.iter().filter(|arg| *arg == url).count(), 1);
+                        if browser.family == BrowserFamily::Chromium {
+                            assert!(cmd.args.contains(&"--single-argument".to_string()));
+                        } else if profile.is_none() {
+                            assert!(cmd.args.contains(&"-osint".to_string()));
+                        } else {
+                            assert!(!cmd.args.contains(&"-osint".to_string()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
     fn quoted_registry_command_keeps_path_and_fixed_args() {
         assert_eq!(
             parse_registry_command(

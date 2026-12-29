@@ -57,6 +57,18 @@ beforeEach(() => {
 })
 
 describe('PromptApp', () => {
+  it('shows a local filename and path while retaining the full URL for accessibility', async () => {
+    const fileUrl = 'file:///tmp/Ti%E1%BA%BFng%20Vi%E1%BB%87t%20%23.html'
+    api.getPromptUrl.mockResolvedValue(fileUrl)
+    render(<PromptApp />)
+    await screen.findByRole('button', { name: /Google Chrome — Work/ })
+    expect(document.querySelector('.prompt-host')).toHaveTextContent('Tiếng Việt #.html')
+    expect(document.querySelector('.prompt-url')).toHaveTextContent('/tmp/Tiếng Việt #.html')
+    expect(document.querySelector('.prompt-host')).toHaveAttribute('title', fileUrl)
+    expect([...document.querySelectorAll('.prompt-incoming .sr-only')].map((element) => element.textContent)).toEqual([`Full link: ${fileUrl}`])
+    fireEvent.click(screen.getByRole('button', { name: 'Show full link' }))
+    expect(document.querySelector('.prompt-url')).toHaveTextContent(fileUrl)
+  })
   it('collapses a long link, exposes the full URL, and remeasures on Space toggles', async () => {
     const longUrl = `https://tenant.sharepoint.com/:x:/s/SmartDev-Sales/${'a'.repeat(90)}055Ndkg?${Array.from({ length: 14 }, (_, index) => `p${index}=value`).join('&')}#section`
     api.getPromptUrl.mockResolvedValue(longUrl)

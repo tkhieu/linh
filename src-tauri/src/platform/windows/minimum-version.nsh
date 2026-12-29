@@ -12,6 +12,7 @@
 
 !macro NSIS_HOOK_POSTUNINSTALL
   DeleteRegKey HKCU "Software\Classes\LinhURL"
+  DeleteRegKey HKCU "Software\Classes\LinhHTML"
   DeleteRegKey HKCU "Software\Linh\Capabilities"
   DeleteRegKey /ifempty HKCU "Software\Linh"
   DeleteRegValue HKCU "Software\RegisteredApplications" "Linh"

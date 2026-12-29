@@ -90,7 +90,7 @@ Icon=linh
 Name=Linh
 Terminal=false
 Type=Application
-MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https
 EOF
 chmod 0644 %{buildroot}%{_datadir}/applications/linh.desktop
 
